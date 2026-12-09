@@ -1,0 +1,112 @@
+.mis-page { padding: 1.25rem 2rem 2rem; width: 100%; box-sizing: border-box; }
+.mis-title { text-align: center; font-size: 1rem; font-weight: 700; color: #c2410c; margin: 0 0 0.75rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--border); }
+.mis-filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; padding-bottom: 0.9rem; border-bottom: 1px solid var(--border); margin-bottom: 0.9rem; }
+.mis-field { display: inline-flex; align-items: stretch; border: 1px solid var(--control-border); border-radius: 4px; overflow: hidden; background: var(--bg-white); }
+.mis-field > span { display: flex; align-items: center; padding: 0 0.6rem; background: var(--bg-light); color: var(--text-secondary); font-size: 0.72rem; font-weight: 600; border-right: 1px solid var(--control-border); }
+.mis-field select, .mis-field input { border: 0; outline: 0; padding: 0.5rem 0.6rem; background: var(--bg-white); color: var(--text-primary); font-size: 0.82rem; min-width: 7rem; }
+.mis-go { background: #e8590c; color: #fff; border: 0; border-radius: 4px; padding: 0.55rem 3rem; font-weight: 700; cursor: pointer; }
+.mis-go:disabled { opacity: 0.6; cursor: default; }
+.mis-info { color: #2563eb; display: inline-flex; cursor: help; }
+.mis-groups { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+.mis-group { position: relative; }
+.mis-group > button { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.5rem 1.2rem; border: 1px solid #9fd3ee; background: #dff1fb; color: #0b5c85; font-weight: 600; font-size: 0.8rem; cursor: pointer; }
+.mis-group > button.active { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+.mis-menu { position: absolute; top: 100%; left: 0; z-index: 20; min-width: 100%; background: var(--bg-white); border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0,0,0,0.12); display: flex; flex-direction: column; }
+.mis-menu button { text-align: left; padding: 0.55rem 1rem; border: 0; background: transparent; color: var(--text-primary); font-size: 0.82rem; cursor: pointer; white-space: nowrap; }
+.mis-menu button:hover, .mis-menu button.active { background: #dff1fb; color: #0b5c85; }
+.mis-loading { display: flex; justify-content: center; padding: 3rem; }
+.mis-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 1rem; padding-bottom: 0.7rem; border-bottom: 1px solid var(--border); }
+.mis-range { font-size: 0.78rem; color: #92400e; }
+.mis-report-title { margin: 0; text-align: center; font-size: 1rem; font-weight: 700; color: #b45309; }
+.mis-actions { justify-self: end; display: inline-flex; gap: 0.5rem; flex-wrap: wrap; }
+.mis-btn { border: 0; border-radius: 4px; padding: 0.5rem 1rem; color: #fff; font-weight: 600; font-size: 0.78rem; cursor: pointer; }
+.mis-btn.green { background: #5cb85c; }
+.mis-btn.purple { background: #7b2d5f; }
+.mis-btn:disabled { opacity: 0.5; cursor: default; }
+.mis-chips { display: flex; flex-wrap: wrap; gap: 0.6rem; padding: 0.7rem 0; }
+.mis-chip { background: #dff1fb; border: 1px solid #9fd3ee; color: #0b5c85; font-size: 0.78rem; padding: 0.35rem 0.7rem; }
+.mis-chip b { margin-left: 0.4rem; font-size: 0.9rem; }
+.mis-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.75rem; margin: 1rem 0; }
+.mis-card { background: var(--bg-white); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+.mis-card-value { font-size: 1.5rem; font-weight: 700; color: var(--text-primary); }
+.mis-card-label { font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.25rem; }
+.mis-chart { background: var(--bg-white); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+.mis-toolbar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.6rem; }
+.mis-toolbar input { padding: 0.45rem 0.6rem; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg-white); color: var(--text-primary); min-width: 14rem; font-size: 0.82rem; }
+.mis-rows { font-size: 0.78rem; color: var(--text-muted); }
+.mis-table-wrap { background: var(--bg-white); border: 1px solid var(--border); overflow-x: auto; }
+.mis-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.mis-table th, .mis-table td { padding: 0.6rem 0.9rem; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.mis-table th { background: var(--bg-light); color: #c2410c; font-size: 0.75rem; font-weight: 700; cursor: pointer; user-select: none; }
+.mis-table th.num, .mis-table td.num { text-align: right; }
+.mis-note { font-size: 0.78rem; color: var(--text-muted); margin: 0.6rem 0; }
+@media print { .mis-filters, .mis-groups, .mis-actions, .mis-toolbar { display: none; } .mis-page { padding: 0; } }
+/* Phase: search top-left, entries+pagination bottom-left, proper table styling */
+.mis-toolbar { justify-content: flex-start; }
+.mis-table tbody tr:nth-child(even) { background: var(--bg-light); }
+.mis-table tbody tr:hover { background: rgba(37, 211, 102, 0.08); }
+.mis-pagination { display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 1.25rem; margin-top: 0.75rem; }
+.mis-pagesize { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: var(--text-secondary); }
+.mis-pagesize select { padding: 0.35rem 0.5rem; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg-white); color: var(--text-primary); }
+.mis-pages { display: inline-flex; align-items: center; gap: 0.6rem; }
+.mis-pages button { padding: 0.4rem 0.9rem; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-white); color: var(--text-secondary); cursor: pointer; font-size: 0.78rem; }
+.mis-pages button:disabled { opacity: 0.5; cursor: default; }
+.mis-page-info { font-size: 0.78rem; color: var(--text-muted); }
+/* Phase: entries top-left, search top-right, record range + pagination bottom-left */
+.mis-toolbar { justify-content: space-between; }
+.mis-search { padding: 0.45rem 0.6rem; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg-white); color: var(--text-primary); min-width: 14rem; font-size: 0.82rem; }
+.mis-range-info { font-size: 0.78rem; color: var(--text-muted); }
+
+/* ---- Message drill-down + print: only the MIS report ---- */
+.mis-print-only { display: none; }
+.mis-count-link { background: none; border: 0; padding: 0; color: #0b5c85; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.mis-count-link:hover { color: #e8590c; }
+.mis-wrap { white-space: pre-wrap !important; max-width: 28rem; word-break: break-word; }
+.mis-detail { margin-top: 0.5rem; }
+@page { size: A4 portrait; margin: 12mm; }
+@media print {
+  .sidebar, .sidebar-overlay, .mobile-header { display: none !important; }
+  .layout { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
+  .main-content, .main-content.expanded { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: none !important; height: auto !important; min-height: 0 !important; overflow: visible !important; position: static !important; background: #fff !important; }
+  html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
+  .mis-page { padding: 0 !important; color: #000; --bg-white: #fff; --bg-light: #f1f3f5; --text-primary: #000; --text-secondary: #222; --text-muted: #333; --border: #999; }
+  .mis-title { color: #000; }
+  .mis-filters, .mis-groups, .mis-actions, .mis-toolbar, .mis-pagination, .mis-info, .mis-loading, .error-banner { display: none !important; }
+  .mis-page > .mis-table-wrap { display: none !important; }
+  .mis-print-only { display: block !important; }
+  .mis-print-filters { font-size: 11px; margin: 0 0 8px; }
+  .mis-table-wrap { overflow: visible !important; border: 0; }
+  .mis-table { font-size: 10.5px; }
+  .mis-table th, .mis-table td { white-space: normal; padding: 4px 6px; border: 1px solid #bbb; }
+  .mis-table thead { display: table-header-group; }
+  .mis-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .mis-chip { border: 1px solid #999; background: #fff; color: #000; }
+}
+/* pagination bottom-right */
+.mis-pagination { justify-content: space-between; }
+.mis-pages { margin-left: auto; }
+/* Phase: A4 portrait print, View button and modal */
+.mis-view-btn { padding: 0.25rem 0.8rem; border: 1px solid #9fd3ee; border-radius: 4px; background: #dff1fb; color: #0b5c85; font-weight: 600; font-size: 0.75rem; cursor: pointer; }
+.mis-view-btn:hover { background: #0ea5e9; color: #fff; }
+.mis-modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 1rem; }
+.mis-modal { background: var(--bg-white); color: var(--text-primary); border-radius: 8px; width: min(640px, 100%); max-height: 85vh; display: flex; flex-direction: column; padding: 1.1rem 1.25rem; box-shadow: 0 10px 30px rgba(0,0,0,0.3); }
+.mis-modal-title { margin: 0 0 0.4rem; font-size: 1rem; color: #b45309; }
+.mis-modal-meta { font-size: 0.78rem; color: var(--text-muted); margin-bottom: 0.6rem; word-break: break-word; }
+.mis-modal-body { margin: 0; padding: 0.75rem; background: var(--bg-light); border: 1px solid var(--border); border-radius: 4px; white-space: pre-wrap; word-break: break-word; overflow: auto; max-height: 55vh; font: inherit; font-size: 0.85rem; }
+.mis-modal-foot { display: flex; justify-content: flex-end; margin-top: 0.8rem; }
+@page { size: A4 portrait; margin: 12mm; }
+@media print {
+  .mis-modal-backdrop { display: none !important; }
+  .mis-table { width: 100% !important; table-layout: auto; font-size: 9px !important; }
+  .mis-table th, .mis-table td { padding: 3px 4px !important; word-break: break-word; white-space: normal !important; }
+  .mis-wrap { max-width: none !important; }
+}
+
+/* Phase: single print header (A4 portrait set earlier) */
+@media print {
+  .mis-page > .mis-head { display: none !important; }
+  .mis-detail .mis-range, .mis-detail .mis-actions { display: none !important; }
+  .mis-title { text-align: center; font-size: 16px; margin: 0 0 4px; padding: 0; border: 0; }
+  .mis-print-filters { text-align: center; font-size: 11px; margin: 0 0 10px; }
+  .mis-print-filters div { margin: 1px 0; }
+}

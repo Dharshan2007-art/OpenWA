@@ -1,0 +1,1738 @@
+import {
+  Injectable,
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+  Optional,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  OnModuleInit,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { createLogger } from '../../common/services/logger.service';
+import { ShutdownService } from '../../common/services/shutdown.service';
+import { ConfigService } from '@nestjs/config';
+import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, IsNull, Not, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
+import { createHash, randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  MessageBatch,
+  BatchStatus,
+  BatchMessageStatus,
+  BatchProgress,
+  BatchMessageResult,
+} from './entities/message-batch.entity';
+import { SendBulkMessageDto } from './dto/bulk-message.dto';
+import { MENTIONS_MAX, MENTION_WID_MAX_LENGTH } from './dto/send-message.dto';
+import { isMentionWid } from './dto/is-mention-wid.validator';
+import { isMediaUrl } from '../../common/media/media-url';
+import { Message, MessageStatus } from './entities/message.entity';
+import { EngineRegistry } from '../../engine/engine-registry.service';
+import { MessageService, DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message.service';
+import {
+  SendPacingService,
+  isPacingLimitedError,
+  countsTowardSendBreaker,
+  sentNothing,
+  SEND_PACING_LIMITED,
+  type SettleAdmission,
+} from './send-pacing.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
+import { SessionService, linkPreviewDefault } from '../session/session.service';
+import {
+  HookExecutionError,
+  HookManager,
+  applyPinnedRouting,
+  buildSendingExecuteOptions,
+  capturePinnedRouting,
+  cloneGateInput,
+} from '../../core/hooks';
+import {
+  assertBase64LengthWithinMediaCap,
+  assertBase64WithinMediaCap,
+  extractDataUriMimetype,
+  stripBase64DataUri,
+} from './media-cap.util';
+import { stripBatchMediaPayloads } from './batch-media.util';
+import { logSsrfRefusal } from '../../common/media/client-facing-ssrf-error';
+import { SsrfBlockedError, SSRF_BLOCKED_CLIENT_MESSAGE, urlCarriesCredentials } from '../../common/security/ssrf-guard';
+import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
+import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp-engine.interface';
+import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { isUniqueViolation } from '../../common/utils/db-errors';
+import { UploadedMediaService } from './uploaded-media.service';
+
+// Type definitions for bulk message content
+interface BulkMessageContent {
+  buttons?: Array<{ id?: string; text: string }>;
+  text?: string;
+  caption?: string;
+  mentions?: string[];
+  image?: { url?: string; base64?: string; uploadedMediaId?: string; mimetype?: string; filename?: string };
+video?: { url?: string; base64?: string; uploadedMediaId?: string; mimetype?: string; filename?: string };
+audio?: { url?: string; base64?: string; uploadedMediaId?: string; mimetype?: string; filename?: string; ptt?: boolean };
+document?: { url?: string; base64?: string; uploadedMediaId?: string; mimetype?: string; filename?: string };
+}
+
+/**
+ * The type a bulk item is reported and stored as: an audio item flagged ptt is a voice note, so the send
+ * hooks and the stored row say 'voice', as they do for a single voice send.
+ */
+function mediaData(media: { buffer?: Buffer; base64?: string; url?: string } | undefined): Buffer | string {
+  return media?.buffer ?? (stripBase64DataUri(media?.base64) || media?.url || '');
+}
+
+function messageTypeOf(type: string, content: BulkMessageContent): string {
+  return type === 'audio' && content.audio?.ptt ? 'voice' : type;
+}
+
+/**
+ * Resolve a batch's terminal status, in precedence order:
+ *  - cancelled (cancelBatch flipped the flag) → CANCELLED. Must win over the in-memory PROCESSING
+ *    status set at the start of processBatch, which would otherwise be saved back over the cancellation.
+ *  - stopped on the first error (stopOnError) → FAILED, even if some messages were already sent.
+ *  - otherwise → COMPLETED, or FAILED only when every attempt failed.
+ */
+export function resolveFinalBatchStatus(
+  cancelled: boolean,
+  stoppedOnError: boolean,
+  progress: Pick<BatchProgress, 'sent' | 'failed'>,
+): BatchStatus {
+  if (cancelled) return BatchStatus.CANCELLED;
+  if (stoppedOnError) return BatchStatus.FAILED;
+  return progress.failed > 0 && progress.sent === 0 ? BatchStatus.FAILED : BatchStatus.COMPLETED;
+}
+
+/**
+ * Build the error stored on a batch result. An SSRF block names the internal host/IP it refused, so
+ * it must never be persisted/returned verbatim — it would be readable via GET batch status. Map it to
+ * a generic, code-tagged message; a pacing refusal keeps its own code so batch results distinguish
+ * policy 429s from engine refusals; ordinary errors keep their (non-sensitive) message.
+ */
+export function sanitizeBatchError(error: unknown): { code: string; message: string } {
+  if (error instanceof SsrfBlockedError) {
+    return { code: 'SEND_BLOCKED', message: SSRF_BLOCKED_CLIENT_MESSAGE };
+  }
+  if (error instanceof UnresolvedPlaceholderError) {
+    return { code: 'UNRESOLVED_PLACEHOLDER', message: error.message };
+  }
+  if (isPacingLimitedError(error)) {
+    return { code: SEND_PACING_LIMITED, message: error instanceof Error ? error.message : String(error) };
+  }
+  return { code: 'SEND_FAILED', message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * Per-process cap on concurrently-processing bulk batches. Each in-flight batch holds its full message
+ * set (with base64 media) in memory and is dispatched fire-and-forget, so without a ceiling a burst of
+ * batches can exhaust host memory. Env-overridable; 0 disables the cap. Default is generous — it only
+ * trips a genuine runaway, not normal use. Per-process (not cluster-wide).
+ */
+const DEFAULT_MAX_CONCURRENT_BATCHES = 50;
+export function resolveMaxConcurrentBatches(): number {
+  return resolveNonNegativeIntEnv(process.env.BULK_MAX_CONCURRENT_BATCHES, DEFAULT_MAX_CONCURRENT_BATCHES); // 0 = unlimited
+}
+
+/** Maximum time onModuleDestroy waits for active batches to finish finalizing before continuing teardown. */
+export const BULK_SHUTDOWN_DRAIN_MS = 5_000;
+
+/** Per-run state threaded through the executeBatch pipeline stages (was local/closure state). */
+interface BatchExecutionState {
+  results: BatchMessageResult[];
+  stoppedOnError: boolean;
+  abortedByShutdown: boolean;
+  cancelledByDb: boolean;
+  paused: boolean;
+  /**
+   * Another writer ended the row (a reap after the session was taken over): keep its status and
+   * record only what this run sent.
+   */
+  endedElsewhere: boolean;
+  abortSignal: AbortSignal;
+  linkPreview?: boolean;
+  initiatedDuringMessageSent: boolean;
+}
+
+/** A terminal status only another writer can have put on a row this run still holds as PROCESSING. */
+const ENDED_ELSEWHERE = new Set<BatchStatus>([BatchStatus.FAILED, BatchStatus.COMPLETED]);
+
+@Injectable()
+export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = createLogger(BulkMessageService.name);
+  private readonly processingBatches = new Map<string, boolean>(); // Track active batches for cancellation
+  private readonly pausedBatches = new Set<string>();
+  private readonly batchAborts = new Map<string, AbortController>();
+  private readonly runningBatches = new Map<string, Promise<void>>();
+  private readonly activeBatchContext = new AsyncLocalStorage<string>();
+  private readonly activeResults = new Map<string, BatchMessageResult[]>();
+  private inFlightBatches = 0; // count of batches currently in processBatch (memory bound, see cap above)
+  /** Set at the top of onModuleDestroy: no batch may start sending once the shutdown fail has run. */
+  private shuttingDown = false;
+
+  constructor(
+    @InjectRepository(MessageBatch, 'data')
+    private readonly batchRepository: Repository<MessageBatch>,
+    private readonly engines: EngineRegistry,
+    private readonly messageService: MessageService,
+    private readonly hookManager: HookManager,
+    private readonly pacing: SendPacingService,
+    // Trailing @Optional, matching the convention used elsewhere here: the running app always
+    // provides it, while direct-construction unit tests omit it and every batch then reads as this
+    // node's — which is exactly a single-process deployment.
+    @Optional()
+    private readonly ownership?: SessionOwnershipService,
+    // Same trailing-@Optional convention: supplies template.renderMaxChars for the substitution cap
+    // below. Absent in direct-construction unit tests, which then fall back to the shared default.
+    @Optional()
+    private readonly configService?: ConfigService,
+    // The drain signal, set when shutdown begins and SHUTDOWN_DELAY_MS before onModuleDestroy. Only
+    // new batches are refused on it: one accepted before the drain runs until the teardown fails it.
+    @Optional()
+    private readonly shutdownService?: ShutdownService,
+    // Optional trailing session lookup so bulk text sends honor the session's linkPreview default.
+    @Optional()
+    private readonly sessionService?: SessionService,
+    @Optional()
+    private readonly uploadedMediaService?: UploadedMediaService,
+    // Read-only: delivery/read status for GET batch status. Optional so direct-construction unit tests are unaffected.
+    @Optional()
+    @InjectRepository(Message, 'data')
+    private readonly messageRepository?: Repository<Message>,
+  ) {}
+
+  /**
+   * A session this process takes over from a node whose lease lapsed leaves that node's unfinished
+   * batches behind, whichever path took it: an explicit start or stop as much as the takeover sweep.
+   * Registered here, before any bootstrap hook can start a session.
+   */
+  onModuleInit(): void {
+    this.ownership?.onAdoption(
+      (sessionId, manager) => this.reapProcessingBatches(sessionId, 'session taken from a lapsed node', manager),
+      true,
+    );
+  }
+
+  /**
+   * Transition orphaned batches on startup. A batch still in PENDING or PROCESSING belongs to a
+   * previous (crashed/restarted) process — this fresh process is not driving it, so it would
+   * otherwise be stuck there forever. Mark it FAILED. Auto-resume is intentionally NOT
+   * done here: resuming risks re-sending messages already delivered before the crash.
+   *
+   * "A previous process" is not the same as "any process". A batch is only ever driven by whichever
+   * process holds its session's engine, so a batch belongs to a peer exactly when its session does.
+   * Without that distinction a booting replica declares a live peer's in-flight batches FAILED
+   * while they are still sending — the caller is told the send failed, and the messages go out
+   * anyway. Batch ownership follows session ownership rather than being tracked separately,
+   * because the two cannot diverge: only the engine holder can send.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    // Ids first, then one whole row at a time: an unfinished row still holds its media payloads, and a run that
+    // crashed with many of them must not need room for all at once, nor for a live peer's.
+    const unfinished = await this.batchRepository.find({
+      select: { id: true, sessionId: true },
+      where: { status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
+    });
+    const orphaned = await this.ownedByThisNode(unfinished);
+    let failed = 0;
+    for (const { id } of orphaned) {
+      const batch = await this.batchRepository.findOne({ where: { id } });
+      if (await this.failOrphanedBatch(batch ?? { id })) failed++;
+    }
+    if (failed > 0) {
+      this.logger.warn(`Marked ${failed} orphaned unfinished batch(es) FAILED on startup (interrupted by a restart)`);
+    }
+    const skipped = unfinished.length - orphaned.length;
+    if (skipped > 0) {
+      this.logger.log(`Left ${skipped} unfinished batch(es) alone: their sessions are held by another node`);
+    }
+  }
+
+  /**
+   * Fail the batches this process holds on shutdown. Shutdown releases its sessions, and a node that
+   * starts a released session is not adopting it from a lapsed lease, so it never reaps a batch left
+   * PENDING or PROCESSING here: the row would stay unfinished until that node restarts. Runs before
+   * TypeORM closes the database (onApplicationShutdown). The row is read first so the FAILED write strips
+   * its stored media payloads, as every other terminal path does. The marker is cleared only once the
+   * row is FAILED, so a run stops at its next item and records what it sent under that status.
+   * A batch whose row is still being written here is not found; the flag makes its pickup fail it.
+   */
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    for (const id of [...this.processingBatches.keys()]) {
+      try {
+        const row = await this.batchRepository.findOne({ where: { id } });
+        if (await this.failOrphanedBatch(row ?? { id })) this.processingBatches.set(id, false);
+      } catch (error) {
+        this.logger.error(`Could not mark batch ${id} FAILED on shutdown: ${String(error)}`);
+      } finally {
+        this.batchAborts.get(id)?.abort();
+      }
+    }
+    for (const controller of this.batchAborts.values()) {
+      controller.abort();
+    }
+
+    // Drain active batch runs (excluding the current batch if shutdown is invoked re-entrantly
+    // from inside an active batch execution) so terminal DB writes settle before teardown closes
+    // the connection pool.
+    const currentBatchId = this.activeBatchContext.getStore();
+    const pending = [...this.runningBatches.entries()].filter(([id]) => id !== currentBatchId).map(([, run]) => run);
+    if (pending.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, BULK_SHUTDOWN_DRAIN_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+  }
+
+  /**
+   * Guarded on the unfinished statuses in the UPDATE itself: the row was read before this write, and
+   * a batch that finalized in between must keep its real status, progress and results. Returns
+   * whether the row was still unfinished and is now FAILED. Without `messages` (the row could not
+   * be read) the stored payloads are left as they are.
+   *
+   * `withRunState` is for the run's own failure path only: that run holds the progress, results and
+   * currentIndex of what it sent, newer than the row. A reap must not write them back, since what it
+   * read can be older than a progress write the batch's still-running node made since.
+   */
+  private async failOrphanedBatch(
+    batch: Pick<MessageBatch, 'id'> & Partial<MessageBatch>,
+    withRunState = false,
+    repository = this.batchRepository,
+  ): Promise<boolean> {
+    const set: QueryDeepPartialEntity<MessageBatch> = { status: BatchStatus.FAILED, completedAt: new Date() };
+    if (batch.messages) {
+      stripBatchMediaPayloads(batch.messages);
+      set.messages = batch.messages as QueryDeepPartialEntity<MessageBatch>['messages'];
+    }
+    if (withRunState) {
+      if (batch.progress) set.progress = batch.progress;
+      if (batch.results) set.results = batch.results;
+      if (batch.currentIndex !== undefined) set.currentIndex = batch.currentIndex;
+    }
+    const failed = await repository.update(
+      { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
+      set,
+    );
+    return Boolean(failed.affected);
+  }
+
+  /**
+   * Fail a session's unfinished (PENDING or PROCESSING) batches after the session was taken over from a
+   * node whose lease lapsed: a batch that node saved but never picked up is as orphaned as one it was
+   * running. Same policy as the boot reaper and for the same reason: the dead node's already-sent
+   * messages are unknowable, so resuming risks double-sends: FAILED with the payloads stripped is the
+   * honest terminal state, and the caller can re-issue the batch knowingly.
+   *
+   * Runs after this process claims the session from, or releases the claim of, such a node (see
+   * onModuleInit). A batch this process created or is still running is not orphaned, as when it held
+   * the session before or still runs a stale engine for it: createBatch registers every batch before
+   * its row is written, so only the lapsed node's batches go.
+   */
+  async reapProcessingBatches(sessionId: string, reason: string, manager?: EntityManager): Promise<number> {
+    const repository = manager?.getRepository(MessageBatch) ?? this.batchRepository;
+    // Ids first, as at boot: the payloads are read one row at a time, and never for a batch left alone.
+    const unfinished = (
+      await repository.find({
+        select: { id: true },
+        where: { status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]), sessionId },
+      })
+    ).filter(batch => !this.processingBatches.has(batch.id));
+    let failed = 0;
+    for (const { id } of unfinished) {
+      const batch = await repository.findOne({ where: { id } });
+      if (await this.failOrphanedBatch(batch ?? { id }, false, repository)) failed++;
+    }
+    if (failed > 0) {
+      this.logger.warn(`Marked ${failed} unfinished batch(es) FAILED for session ${sessionId} (${reason})`);
+    }
+    return failed;
+  }
+
+  /**
+   * Narrow to the batches this process may act on. With no ownership service — a single-process
+   * deployment, or a directly-constructed unit test — every batch qualifies, which is the behaviour
+   * that existed before ownership was recorded at all.
+   */
+  private async ownedByThisNode(batches: MessageBatch[]): Promise<MessageBatch[]> {
+    if (!this.ownership || batches.length === 0) return batches;
+    const claimable = new Set(await this.ownership.claimable([...new Set(batches.map(b => b.sessionId))]));
+    return batches.filter(batch => claimable.has(batch.sessionId));
+  }
+
+ async createBatch(
+  sessionId: string,
+  dto: SendBulkMessageDto,
+  apiKeyId: string,
+): Promise<MessageBatch> {
+    // Capture synchronously before the first await so batches started from inside a `message:sent`
+    // hook suppress echo re-triggering for all items even after the hook's ALS scope settles.
+    const initiatedDuringMessageSent = this.hookManager?.isEventInFlight?.('message:sent') === true;
+    // Validate the session is started (guard only — the batch is sent later, by drainBatch).
+    this.engines.require(sessionId, () => new BadRequestException(`Session '${sessionId}' is not active`));
+
+    // Collapse exact duplicate entries — same chatId, type, content, and variables; first
+    // occurrence wins, order preserved. A true repeat would only re-run the engine (and the
+    // moderation gate) for an entry already covered, but distinct messages to the same chatId
+    // (a text followed by an image, say) must all be sent.
+    const seenEntries = new Set<string>();
+    const messages: SendBulkMessageDto['messages'] = [];
+    for (const message of dto.messages) {
+      // Hashed, not retained verbatim: the raw JSON of a 100-item media batch is a second copy of
+      // the whole payload (up to the body limit) held for the length of the loop.
+      const fingerprint = createHash('sha256')
+        .update(JSON.stringify([message.chatId, message.type, message.content, message.variables]))
+        .digest('base64');
+      if (seenEntries.has(fingerprint)) continue;
+      seenEntries.add(fingerprint);
+      messages.push(message);
+    }
+
+    // Bound every outbound base64 blob to the media byte cap before the whole messages array (with
+    // its base64 payloads) is persisted into the batch row. Mirrors the single-send cap in
+    // MessageService.buildMediaInput. The same check runs again per item after variables and the
+    // message:sending gate are applied (see executeBatch).
+    for (const { type, content } of messages) {
+  this.assertContentMediaWithinCap(content);
+  this.assertItemContent(type, content, true);
+
+  if (type !== 'text') {
+    const media = content[type as 'image' | 'video' | 'audio' | 'document'];
+
+    if (media?.uploadedMediaId) {
+      if (!this.uploadedMediaService) {
+        throw new BadRequestException('Uploaded media service is unavailable.');
+      }
+
+      await this.uploadedMediaService.validateOwnership(media.uploadedMediaId, apiKeyId, sessionId, type);
+    }
+  }
+}
+
+    const batchId = dto.batchId || `batch_${randomUUID().split('-')[0]}`;
+    // '.' and '..' are dot segments: URL clients collapse them, so the statusUrl and the status and
+    // cancel routes for such a batch would resolve to a different path and it could never be reached.
+    if (batchId === '.' || batchId === '..') {
+      throw new BadRequestException(`Batch ID '${batchId}' is not allowed`);
+    }
+
+    // Check if this batchId already exists FOR THIS SESSION. Scoping by sessionId (matching how
+    // getBatchStatus/cancelBatch already query) makes (sessionId, batchId) the namespace: one session
+    // can't deny another a batchId, and the 400-vs-202 difference can't probe another session's ids.
+    const lifetime = captureSessionWrites(this.batchRepository.manager?.connection ?? this.batchRepository, sessionId);
+    let handedOff = false;
+    try {
+      const existing = await this.batchRepository.findOne({ where: { batchId, sessionId } });
+      if (existing) {
+        throw new BadRequestException(`Batch ID '${batchId}' already exists`);
+      }
+
+      // Refused from the start of the drain: a batch accepted then would be failed part-sent when the
+      // teardown runs. Checked in the same turn as the registration below: a create that passes here is
+      // either seen by the shutdown fail or failed at its pickup in processBatch.
+      if (this.shuttingDown || this.shutdownService?.isShuttingDown() === true) {
+        throw new ServiceUnavailableException('The server is shutting down; retry the batch shortly');
+      }
+
+      // Reject before persisting a row when too many batches are already processing, so a burst can't
+      // hold an unbounded number of full message sets (base64 media included) in memory at once.
+      const maxConcurrentBatches = resolveMaxConcurrentBatches();
+      if (maxConcurrentBatches > 0 && this.inFlightBatches >= maxConcurrentBatches) {
+        throw new HttpException(
+          `Too many bulk batches in progress (max ${maxConcurrentBatches}); retry shortly`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      const options = {
+        delayBetweenMessages: dto.options?.delayBetweenMessages ?? 3000,
+        randomizeDelay: dto.options?.randomizeDelay ?? true,
+        stopOnError: dto.options?.stopOnError ?? false,
+      };
+
+      const progress: BatchProgress = {
+        total: messages.length,
+        sent: 0,
+        failed: 0,
+        pending: messages.length,
+        cancelled: 0,
+      };
+
+      const batch = this.batchRepository.create({
+        // Assigned here rather than by the database, so the batch is registered below before its row
+        // exists anywhere.
+        id: randomUUID(),
+        batchId,
+        sessionId,
+        apiKeyId,
+        status: BatchStatus.PENDING,
+        messages: messages as MessageBatch['messages'],
+        options,
+        progress,
+        results: [],
+        currentIndex: 0,
+      });
+
+      // Registered before the row exists, so a reap for this session (a claim that took the session
+      // from another holder) can never read this process's own batch unregistered. A cancel can only
+      // find the row once it is committed, and the false it sets then stands for the pickup check.
+      this.processingBatches.set(batch.id, true);
+      // Reserve synchronously in the same turn as the cap check. There is deliberately no await between
+      // them, so a burst cannot all observe the same stale count and overshoot the ceiling.
+      this.inFlightBatches++;
+      try {
+        // No transaction of its own: on SQLite's single shared connection the rollback of the unique
+        // violation handled below would also discard what other callers wrote while it was open.
+        await lifetime.write(() => this.batchRepository.save(batch, { transaction: false }));
+      } catch (error) {
+        this.inFlightBatches--;
+        this.processingBatches.delete(batch.id);
+        // Two concurrent creates with the same caller-supplied batchId both pass the read above; the
+        // unique index decides, and the loser gets the same 400 as the sequential case.
+        if (isUniqueViolation(error)) {
+          throw new BadRequestException(`Batch ID '${batchId}' already exists`);
+        }
+        throw error;
+      }
+      this.logger.log(
+        `Created batch ${batchId} with ${messages.length} messages` +
+          (messages.length === dto.messages.length
+            ? ''
+            : ` (${dto.messages.length - messages.length} exact duplicate entr${dto.messages.length - messages.length === 1 ? 'y' : 'ies'} dropped)`),
+      );
+
+      // Start processing asynchronously
+      const pickup = this.processBatch(batch.id, true, lifetime, initiatedDuringMessageSent).catch(err => {
+        this.logger.error(`Batch ${batchId} processing error: ${String(err)}`);
+      });
+      handedOff = true;
+      // Teardown began during the save, so the pickup only fails the row. Awaited here, because the
+      // HTTP server's close waits for this request and the database closes after it; a detached write
+      // could find the connection gone and leave the row PENDING. Nothing was sent, so the row is then
+      // deleted and the answer is a 503: a retry of the same batchId (an SDK replaying the 503) is not
+      // refused as a duplicate of a batch that never ran. Only this process drives the batch, and the
+      // guard on startedAt keeps any row that began sending.
+      if (this.shuttingDown) {
+        await pickup;
+        const freed = await this.batchRepository.delete({ id: batch.id, startedAt: IsNull() }).then(
+          result => Boolean(result.affected),
+          (error: unknown) => {
+            this.logger.error(`Could not delete unsent batch ${batchId} on shutdown: ${String(error)}`);
+            return false;
+          },
+        );
+        throw new ServiceUnavailableException(
+          freed
+            ? 'The server is shutting down; retry the batch shortly'
+            : `The server is shutting down; batch '${batchId}' was not sent. Retry it shortly under a new batch ID`,
+        );
+      }
+
+      return batch;
+    } finally {
+      if (!handedOff) lifetime.close();
+    }
+  }
+
+  async getBatchStatus(sessionId: string, batchId: string): Promise<MessageBatch> {
+    const batch = await this.batchRepository.findOne({
+      where: { batchId, sessionId },
+    });
+
+    if (!batch) {
+      throw new NotFoundException(`Batch '${batchId}' not found`);
+    }
+
+    const liveResults = this.activeResults.get(batch.id);
+    if (liveResults && liveResults.length > (batch.results?.length ?? 0)) {
+      batch.results = [...liveResults];
+    }
+
+    return batch;
+  }
+
+  /**
+   * Real delivery/read status for a batch's SENT results, from the stored messages table.
+   * Chunked at 400 ids per query. Without a messageRepository the map is empty, so every result
+   * falls back to 'submitted'.
+   */
+  async getDeliveryStatuses(
+    sessionId: string,
+    results: BatchMessageResult[],
+  ): Promise<Map<string, MessageStatus>> {
+    const map = new Map<string, MessageStatus>();
+    if (!this.messageRepository) return map;
+    const ids = results
+      .filter(r => String(r.status) === 'sent' && r.messageId)
+      .map(r => r.messageId as string);
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const rows = await this.messageRepository
+        .createQueryBuilder('m')
+        .select(['m.waMessageId', 'm.status'])
+        .where('m.sessionId = :sessionId', { sessionId })
+        .andWhere('m.waMessageId IN (:...ids)', { ids: ids.slice(i, i + CHUNK) })
+        .getMany();
+      for (const row of rows) if (row.waMessageId) map.set(row.waMessageId, row.status);
+    }
+    return map;
+  }
+
+  /**
+   * Create a NEW batch containing only the named recipients, each of which must be a FAILED entry on
+   * the original batch. Linked back via retryOfBatchId; the original batch is untouched.
+   */
+  async retryBatch(
+    sessionId: string,
+    batchId: string,
+    chatIds: string[],
+    apiKeyId: string,
+  ): Promise<MessageBatch> {
+    const original = await this.batchRepository.findOne({ where: { batchId, sessionId } });
+    if (!original) throw new NotFoundException(`Batch '${batchId}' not found`);
+    if (!Array.isArray(chatIds) || chatIds.length === 0) {
+      throw new BadRequestException('chatIds must be a non-empty array of failed recipients to retry');
+    }
+    const wanted = new Set(chatIds);
+    const defs = original.messages ?? [];
+    const results = original.results ?? [];
+    const selected: SendBulkMessageDto['messages'] = [];
+    for (let i = 0; i < defs.length; i++) {
+      const def = defs[i];
+      if (!wanted.has(def.chatId)) continue;
+      const result = results[i];
+      if (!result || String(result.status) !== 'failed') {
+        throw new BadRequestException(
+          `Recipient ${def.chatId} is not a failed entry on batch '${batchId}' and cannot be retried`,
+        );
+      }
+      selected.push({ chatId: def.chatId, type: def.type, content: def.content, variables: def.variables } as never);
+    }
+    if (selected.length === 0) {
+      throw new BadRequestException('None of the given chatIds match a failed recipient on this batch');
+    }
+    const dto = { messages: selected, options: original.options } as unknown as SendBulkMessageDto;
+    const created = await this.createBatch(sessionId, dto, apiKeyId);
+    await this.batchRepository.update({ id: created.id }, { retryOfBatchId: batchId });
+    created.retryOfBatchId = batchId;
+    return created;
+  }
+
+  async cancelBatch(sessionId: string, batchId: string): Promise<MessageBatch> {
+    const batch = await this.batchRepository.findOne({
+      where: { batchId, sessionId },
+    });
+
+    if (!batch) {
+      throw new NotFoundException(`Batch '${batchId}' not found`);
+    }
+
+    // A terminal batch (COMPLETED, CANCELLED, or FAILED) cannot be cancelled — cancelling a FAILED
+    // batch would overwrite the failure outcome to CANCELLED, masking the real delivery failures and
+    // the `message:failed` events that already fired. Each terminal status is exclusive.
+    if (
+      batch.status === BatchStatus.COMPLETED ||
+      batch.status === BatchStatus.CANCELLED ||
+      batch.status === BatchStatus.FAILED
+    ) {
+      throw new BadRequestException(`Batch '${batchId}' is already ${batch.status}`);
+    }
+
+    // Signal cancellation to this process's run of the batch. Only that run removes the marker, so a
+    // batch run elsewhere (or already finished here) must not get one: it would leak, and it would
+    // make a later takeover reap skip the batch.
+    if (this.processingBatches.has(batch.id)) this.processingBatches.set(batch.id, false);
+
+    // Update status — guarded to the non-terminal statuses IN the UPDATE, so a batch that reached a
+    // terminal state between the read above and this write is not relabelled CANCELLED after the
+    // fact (same exclusivity the upfront check enforces, but race-safe).
+    batch.status = BatchStatus.CANCELLED;
+    batch.progress.cancelled = batch.progress.pending;
+    batch.progress.pending = 0;
+    batch.completedAt = new Date();
+    stripBatchMediaPayloads(batch.messages);
+
+    const cancelledRows = await this.batchRepository.update(
+      { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
+      {
+        status: batch.status,
+        progress: batch.progress,
+        completedAt: batch.completedAt,
+        messages: batch.messages,
+      } as QueryDeepPartialEntity<MessageBatch>,
+    );
+    if (!cancelledRows.affected) {
+      const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
+      throw new BadRequestException(`Batch '${batchId}' is already ${fresh?.status ?? 'gone'}`);
+    }
+    this.batchAborts.get(batch.id)?.abort();
+    this.logger.log(`Cancelled batch ${batchId}`);
+
+    return batch;
+  }
+
+  async pauseBatch(sessionId: string, batchId: string): Promise<MessageBatch> {
+  const batch = await this.batchRepository.findOne({
+    where: { batchId, sessionId },
+  });
+
+  if (!batch) {
+    throw new NotFoundException(`Batch '${batchId}' not found`);
+  }
+
+  if (batch.status !== BatchStatus.PROCESSING) {
+    throw new BadRequestException(`Batch '${batchId}' is not processing`);
+  }
+
+  if (!this.processingBatches.has(batch.id)) {
+    throw new BadRequestException(`Batch '${batchId}' cannot be paused right now`);
+  }
+
+  this.pausedBatches.add(batch.id);
+  this.logger.log(`Pause requested for batch ${batchId}`);
+
+  return batch;
+}
+async resumeBatch(sessionId: string, batchId: string): Promise<MessageBatch> {
+  const batch = await this.batchRepository.findOne({
+    where: { batchId, sessionId },
+  });
+
+  if (!batch) {
+    throw new NotFoundException(`Batch '${batchId}' not found`);
+  }
+
+  if (batch.status !== BatchStatus.PAUSED) {
+    throw new BadRequestException(`Batch '${batchId}' is not paused`);
+  }
+
+  if (this.processingBatches.has(batch.id)) {
+    throw new BadRequestException(`Batch '${batchId}' is already running`);
+  }
+
+  if (this.shuttingDown || this.shutdownService?.isShuttingDown() === true) {
+    throw new ServiceUnavailableException('The server is shutting down');
+  }
+
+  this.engines.require(
+    sessionId,
+    () => new BadRequestException(`Session '${sessionId}' is not active`),
+  );
+
+  const maxConcurrentBatches = resolveMaxConcurrentBatches();
+  if (maxConcurrentBatches > 0 && this.inFlightBatches >= maxConcurrentBatches) {
+    throw new HttpException(
+      'Too many bulk batches in progress; retry shortly',
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+
+  const lifetime = captureSessionWrites(
+    this.batchRepository.manager?.connection ?? this.batchRepository,
+    sessionId,
+  );
+
+  this.processingBatches.set(batch.id, true);
+  this.pausedBatches.delete(batch.id);
+  this.inFlightBatches++;
+
+  this.logger.log(`Resuming batch ${batchId}`);
+
+  this.processBatch(batch.id, true, lifetime, false).catch(error => {
+    this.logger.error(`Batch ${batchId} resume error: ${String(error)}`);
+  });
+
+   return batch;
+}
+
+private processBatch(
+    batchDbId: string,
+    reserved: boolean,
+    lifetime: SessionWriteScope,
+    initiatedDuringMessageSent = false,
+  ): Promise<void> {
+    const controller = new AbortController();
+    if (this.processingBatches.get(batchDbId) === false || this.shuttingDown) {
+      controller.abort();
+    }
+    this.batchAborts.set(batchDbId, controller);
+    const run = this.activeBatchContext.run(batchDbId, () =>
+      this.runBatch(batchDbId, reserved, lifetime, controller, initiatedDuringMessageSent),
+    );
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.runningBatches.set(batchDbId, settled);
+    return run.finally(() => {
+      if (this.runningBatches.get(batchDbId) === settled) this.runningBatches.delete(batchDbId);
+      if (this.batchAborts.get(batchDbId) === controller) this.batchAborts.delete(batchDbId);
+    });
+  }
+
+  private async runBatch(
+    batchDbId: string,
+    reserved: boolean,
+    lifetime: SessionWriteScope,
+    controller: AbortController,
+    initiatedDuringMessageSent: boolean,
+  ): Promise<void> {
+    let batch: MessageBatch | null = null;
+    // Always release the in-flight marker on every exit path (engine-not-found early return, a thrown
+    // save/send, or normal completion) — otherwise the map leaks an entry per such batch.
+    try {
+      batch = await this.batchRepository.findOne({ where: { id: batchDbId } });
+      if (!batch) return;
+      lifetime.assertCurrent();
+      // A cancel that landed before this run picked the batch up must not be revived — neither the
+      // in-memory flag nor a persisted CANCELLED may be flipped back. The guarded status UPDATE in
+      // executeBatch closes the remaining race (a cancel committing after this read).
+      if (this.processingBatches.get(batch.id) === false || batch.status === BatchStatus.CANCELLED) {
+        this.logger.log(`Batch ${batch.batchId} was cancelled before processing started; nothing was sent`);
+        return;
+      }
+      // Saved while the shutdown fail ran, which could not see the row yet: fail it unsent rather
+      // than start a run after this process began tearing down.
+      if (this.shuttingDown) {
+        await lifetime.write(() => this.failOrphanedBatch(batch as MessageBatch));
+        this.logger.warn(`Batch ${batch.batchId} was failed before processing started: shutting down`);
+        return;
+      }
+      this.processingBatches.set(batch.id, true);
+      await this.executeBatch(batch, lifetime, controller.signal, initiatedDuringMessageSent);
+    } catch (error) {
+      lifetime.assertCurrent();
+      // A throw here (a DB error on the pickup read, the start transition or a progress write) would
+      // leave the row PENDING or PROCESSING, and nothing else moves it on while this process lives:
+      // the reapers run only at boot and on a session takeover. Best effort, since the database that
+      // just failed may fail again. The row gets what this run sent, so delivered items are not
+      // reported as pending.
+      await lifetime
+        .write(() => this.failOrphanedBatch(batch ?? { id: batchDbId }, true))
+        .catch((failError: unknown) => {
+          this.logger.error(`Could not mark batch ${batchDbId} FAILED after its run threw: ${String(failError)}`);
+        });
+      throw error;
+    } finally {
+      if (reserved) this.inFlightBatches--;
+      this.processingBatches.delete(batchDbId);
+      this.activeResults.delete(batchDbId);
+      lifetime.close();
+    }
+  }
+
+  private async executeBatch(
+    batch: MessageBatch,
+    lifetime: SessionWriteScope,
+    abortSignal: AbortSignal,
+    initiatedDuringMessageSent = false,
+  ): Promise<void> {
+    if (!(await lifetime.write(() => this.markBatchProcessing(batch)))) return;
+    lifetime.assertCurrent();
+
+    if (!this.engines.get(batch.sessionId)) {
+      await lifetime.write(() => this.failBatchWithoutEngine(batch));
+      return;
+    }
+
+    const linkPreview =
+      linkPreviewDefault((await this.sessionService?.findOne(batch.sessionId).catch(() => null))?.config) ?? undefined;
+    const results: BatchMessageResult[] = batch.results || [];
+    if (results.length > 0) {
+      this.activeResults.set(batch.id, [...results]);
+    }
+    const state: BatchExecutionState = {
+      results,
+      stoppedOnError: false,
+      abortedByShutdown: false,
+      cancelledByDb: false,
+      paused: false,
+      endedElsewhere: false,
+      abortSignal,
+      linkPreview,
+      initiatedDuringMessageSent,
+    };
+    await this.processBatchMessages(batch, state, lifetime);
+    await lifetime.write(() => this.finalizeBatch(batch, state));
+  }
+
+  /** Returns false when the batch left PENDING before this start UPDATE, so nothing is sent. */
+  private async markBatchProcessing(batch: MessageBatch): Promise<boolean> {
+    // Transition to PROCESSING with the guard IN the UPDATE: it only lands while the stored status is
+    // still PENDING, the one status a run starts from. A cancel that already committed (any process)
+    // or a reap that failed the batch after another node adopted its session can never be overwritten
+    // back to PROCESSING. Zero affected rows means send nothing.
+    batch.status = BatchStatus.PROCESSING;
+    batch.startedAt = new Date();
+    const started = await this.batchRepository.update(
+     { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PAUSED]) },
+      { status: BatchStatus.PROCESSING, startedAt: batch.startedAt },
+    );
+    if (!started.affected) {
+      this.logger.log(`Batch ${batch.batchId} was cancelled or failed before processing started; nothing was sent`);
+      return false;
+    }
+    return true;
+  }
+
+  private async failBatchWithoutEngine(batch: MessageBatch): Promise<void> {
+    batch.status = BatchStatus.FAILED;
+    batch.completedAt = new Date();
+    stripBatchMediaPayloads(batch.messages);
+    await this.batchRepository.update({ id: batch.id, status: Not(BatchStatus.CANCELLED) }, {
+      status: BatchStatus.FAILED,
+      completedAt: batch.completedAt,
+      messages: batch.messages,
+    } as QueryDeepPartialEntity<MessageBatch>);
+  }
+
+  private async processBatchMessages(
+    batch: MessageBatch,
+    state: BatchExecutionState,
+    lifetime: SessionWriteScope,
+  ): Promise<void> {
+    for (let i = batch.currentIndex; i < batch.messages.length; i++) {
+      lifetime.assertCurrent();
+      if (!(await this.processBatchMessage(batch, i, state, lifetime))) break;
+    }
+  }
+
+  /**
+   * Send one batch message through the moderation gate, record the outcome, and persist progress.
+   * Returns false when the batch loop must stop (cancellation or stopOnError).
+   */
+  private async processBatchMessage(
+    batch: MessageBatch,
+    i: number,
+    state: BatchExecutionState,
+    lifetime: SessionWriteScope,
+  ): Promise<boolean> {
+    const { results } = state;
+    // Check for cancellation or shutdown
+    if (!this.processingBatches.get(batch.id)) {
+      this.logger.log(`Batch ${batch.batchId} cancelled at index ${i}`);
+      return false;
+    }
+    if (this.shuttingDown) {
+      state.abortedByShutdown = true;
+      this.logger.log(`Batch ${batch.batchId} interrupted by shutdown at index ${i}`);
+      return false;
+    }
+
+    if (this.pausedBatches.has(batch.id)) {
+  state.paused = true;
+  this.logger.log(`Batch ${batch.batchId} pause observed before message ${i + 1}`);
+  return false;
+}
+    const msg = batch.messages[i];
+    const result: BatchMessageResult = {
+      chatId: msg.chatId,
+      status: BatchMessageStatus.PENDING,
+    };
+
+    // Hoisted so the failure hook below can report the exact (variable-applied / plugin-modified)
+    // content that was attempted, even when applyVariables or the send throws.
+    let content: BulkMessageContent = msg.content;
+    // Set when the message:sending gate blocked this item, so the catch treats it as a moderation
+    // decision (not a delivery failure) and skips message:failed — matching the single-send path,
+    // where a block is a 400 with no failure hook.
+    let blockedByPlugin = false;
+    // The pacing admission's settle. Bulk writes an item's row only after the engine accepts it, so the
+    // admission is held until the engine answers, and an item that fails first gives it back, or it
+    // would refuse the next item for the hold.
+    let settleAdmission: SettleAdmission | undefined;
+    let engineAsked = false;
+    try {
+      // Apply template variables
+      content = this.applyVariables(msg.content, msg.variables);
+      this.assertNoUnresolvedPlaceholders(content, msg.variables);
+
+      // Pacing runs BEFORE the moderation gate, matching MessageService: a send policy forbids is not
+      // offered to plugins at all. A refusal is a 429 that fails THIS item (honouring stopOnError),
+      // not the batch — the allowance may free up, and a batch killed outright could not resume.
+      settleAdmission = await this.pacing.assertSendAllowed(batch.sessionId, msg.chatId, { untilSettled: true });
+
+      // Per-message moderation gate — the SAME message:sending hook single sends use, so a
+      // compliance/moderation plugin sees bulk traffic too (bulk previously bypassed it entirely).
+      // A block fails just THIS message (honouring stopOnError below); a plugin may also rewrite it.
+      // `input` carries the recipient like a single send's DTO does, so a recipient-based plugin can
+      // decide; a rewritten chatId is ignored, the item always goes to its own msg.chatId.
+      const gateInput = { ...content, chatId: msg.chatId };
+      const pinnedRouting = capturePinnedRouting(gateInput);
+      let gate: { continue: boolean; data: { sessionId: string; input: typeof gateInput; type: string } };
+      try {
+        gate = await this.hookManager.execute(
+          'message:sending',
+          {
+            sessionId: batch.sessionId,
+            input: cloneGateInput(gateInput),
+            type: messageTypeOf(msg.type, content),
+          },
+          buildSendingExecuteOptions(batch.sessionId, 'BulkMessageService', pinnedRouting),
+        );
+      } catch (error) {
+        if (error instanceof HookExecutionError) {
+          blockedByPlugin = true;
+          this.logger.warn('Bulk outbound send blocked: pre-egress message:sending hook failed in fail-closed mode', {
+            pluginId: error.pluginId,
+            event: error.event,
+            sessionId: batch.sessionId,
+            batchId: batch.batchId,
+            source: 'BulkMessageService',
+            error: error.message,
+          });
+          throw markNothingSent(
+            new ServiceUnavailableException(
+              'Message sending temporarily blocked: a required pre-send plugin hook failed',
+            ),
+          );
+        }
+        throw error;
+      }
+      if (!gate.continue) {
+        blockedByPlugin = true;
+        throw new BadRequestException('Message sending blocked by plugin');
+      }
+      // Same envelope check as applySendingGate, which this is the second copy of (see its doc).
+      // Reading `.input` unchecked handed `undefined` to every send below, or threw on a null — one
+      // plugin authoring mistake turning a whole batch into an opaque failure. Fails CLOSED: a
+      // moderation handler whose reply cannot be read may have been redacting something.
+      const envelope = gate.data as { input?: unknown } | null | undefined;
+      if (envelope === undefined) {
+        // Nothing changed: keep the content we already had.
+      } else if (
+        typeof envelope !== 'object' ||
+        envelope === null ||
+        Array.isArray(envelope) ||
+        typeof envelope.input !== 'object' ||
+        envelope.input === null ||
+        Array.isArray(envelope.input)
+      ) {
+        blockedByPlugin = true;
+        throw new BadRequestException(
+          'A message:sending handler returned a payload without a usable `input`; the send was refused rather than sent unmoderated',
+        );
+      } else {
+        content = applyPinnedRouting(envelope.input as Record<string, unknown>, pinnedRouting);
+      }
+
+      // Re-validate the ACTUAL outbound payload against the media cap: template variables and a
+      // gate rewrite can grow base64 media past the limit createBatch verified on the raw input.
+      // A violation fails just this item (honouring stopOnError) instead of sending it.
+      this.assertContentMediaWithinCap(content);
+      this.assertItemContent(msg.type, content);
+
+      // Resolved per item, not once per batch: a session restart or reconnect registers a fresh
+      // adapter, and a batch still holding the retired one would fail every remaining item.
+      lifetime.assertCurrent();
+      if (typeof this.ownership?.owns === 'function' && !this.ownership.owns(batch.sessionId)) {
+        throw new EngineNotReadyError();
+      }
+      const engine = this.engines.get(batch.sessionId);
+      if (!engine) throw new EngineNotReadyError();
+
+      // Send message based on type. The engine call is bracketed on its own so the pacing breaker
+      // hears exactly what the single-send path feeds it (message.service failSend/persistSentState):
+      // recordSendFailure only when the ENGINE was asked and refused — never for the pre-engine
+      // pacing/plugin/media-cap throws above — and recordSendSuccess the moment it accepts. Without
+      // this the breaker was blind to bulk, the highest-volume path it exists to protect.
+      let messageResult;
+      engineAsked = true;
+      const releaseEchoOrigin = state.initiatedDuringMessageSent
+        ? this.hookManager?.beginEchoOriginSend?.(batch.sessionId)
+        : undefined;
+      try {
+       const sendContent = await this.resolveUploadedMedia(
+  batch.apiKeyId,
+  batch.sessionId,
+  msg.type,
+  content,
+);
+
+messageResult = await this.sendMessage(
+  engine,
+  msg.chatId,
+  msg.type,
+  sendContent,
+  state.linkPreview,
+);
+        if (state.initiatedDuringMessageSent && messageResult.id) {
+          this.hookManager?.markEchoOrigin?.(batch.sessionId, messageResult.id);
+        }
+      } catch (engineError) {
+        // Same filter the single-send path applies: adapters also raise client-fault and
+        // engine-state errors from inside this call, and those say nothing about the account.
+        if (countsTowardSendBreaker(engineError)) {
+          this.pacing.recordSendFailure(batch.sessionId);
+        }
+        // A failure that may still have sent the message keeps its admission for a window from now, while
+        // the echo row lands.
+        settleAdmission?.(!sentNothing(engineError));
+        throw engineError;
+      } finally {
+        releaseEchoOrigin?.();
+      }
+      settleAdmission?.(true);
+      this.pacing.recordSendSuccess(batch.sessionId);
+
+      result.status = BatchMessageStatus.SENT;
+      result.messageId = messageResult.id;
+      result.sentAt = new Date();
+      batch.progress.sent++;
+      batch.progress.pending--;
+
+      // Persist like a single send so the row carries the media payload and the batch's type
+      // mapping — the engine echo (onMessageCreate) writes its own OUTGOING row, but only with what
+      // the engine reported, and a Baileys API send echoes a media-less marker. The two writers
+      // dedup on UNIQUE(sessionId, waMessageId).
+      await this.persistSentMessage(batch.sessionId, msg.chatId, msg.type, content, messageResult, lifetime);
+
+      this.logger.debug(`Batch ${batch.batchId}: Sent message ${i + 1}/${batch.messages.length} to ${msg.chatId}`);
+    } catch (error) {
+      if (!engineAsked) {
+        settleAdmission?.();
+        // A session deleted under an item the engine was never asked to send is no delivery failure to
+        // count or report; the run stops here and the batch goes with the session (or is failed by the
+        // delete that did not complete).
+        lifetime.assertCurrent();
+      }
+      result.status = BatchMessageStatus.FAILED;
+      // Sanitize: an SSRF block names an internal address, so the stored result and the hook get the generic
+      // text; the detail goes to the log only, as on every other route.
+      const sanitized = sanitizeBatchError(error);
+      if (error instanceof SsrfBlockedError) logSsrfRefusal(error);
+      result.error = sanitized;
+      batch.progress.failed++;
+      batch.progress.pending--;
+
+      // Fire message:failed so alerting/analytics plugins observe bulk failures too (previously
+      // none) — but NOT for a plugin gate-block (a moderation decision) nor a pacing refusal (a
+      // policy 429, thrown before the engine was asked): neither is a delivery failure, matching
+      // single send where a block is a 400 and a pacing refusal is a 429, neither firing the hook.
+      if (!blockedByPlugin && !isPacingLimitedError(error)) {
+        await this.hookManager.execute(
+          'message:failed',
+          {
+            sessionId: batch.sessionId,
+            error: sanitized.message,
+            input: { ...content, chatId: msg.chatId },
+            type: messageTypeOf(msg.type, content),
+          },
+          { sessionId: batch.sessionId, source: 'BulkMessageService' },
+        );
+      }
+
+      // The log alone carries the cause: an EnginePageError keeps the full in-page summary (stack,
+      // own properties) there, and this batch runs in the background, so no other log sees it.
+      const cause =
+        !(error instanceof SsrfBlockedError) && error instanceof Error && error.cause instanceof Error
+          ? ` (cause: ${error.cause.message})`
+          : '';
+      this.logger.warn(
+        `Batch ${batch.batchId}: Failed message ${i + 1} to ${msg.chatId}: ${sanitized.message}${cause}`,
+      );
+
+      if (batch.options.stopOnError) {
+        batch.status = BatchStatus.FAILED;
+        state.stoppedOnError = true;
+        results.push(result);
+        return false;
+      }
+    }
+
+    lifetime.assertCurrent();
+    results.push(result);
+    batch.currentIndex = i + 1;
+    batch.results = results;
+
+    // Save progress and results together after every item: the row is what batch status, a cancel
+    // served by another process, and the reapers read. Honor a cancellation issued by ANY process
+    // (the in-memory Map only sees same-process cancels), and a reap that failed the batch after
+    // another node took the session over. The guard lives IN the UPDATE (not a read-then-write), so
+    // neither can be written over: zero affected rows stops the loop, and the row says which of the
+    // two it was. Writing results alongside progress keeps the persisted row self-consistent across
+    // hard crashes and takeover reaps (BULK_MESSAGES_MAX bounds batch size).
+    const resultsSnapshot = [...results];
+    const progressSaved = await lifetime.write(() =>
+      this.batchRepository.update(
+        { id: batch.id, status: BatchStatus.PROCESSING },
+        { progress: batch.progress, results: resultsSnapshot, currentIndex: batch.currentIndex },
+      ),
+    );
+    if (!progressSaved.affected) {
+      await this.noteRowLeftProcessing(batch, state, `at index ${i}`);
+      return false;
+    }
+    // Expose live results only after the DB progress update commits so getBatchStatus never reads
+    // results ahead of the persisted progress counters.
+    this.activeResults.set(batch.id, resultsSnapshot);
+    // Pause only after the current message and its progress are safely saved.
+if (this.pausedBatches.has(batch.id) && batch.progress.pending > 0) {
+  state.paused = true;
+  this.logger.log(`Batch ${batch.batchId} paused after message ${i + 1}`);
+  return false;
+}
+
+    // Delay before next message (except for last)
+    if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
+      const delay = this.calculateDelay(batch.options);
+      try {
+        await sleep(delay, undefined, { signal: state.abortSignal });
+      } catch (error) {
+        if ((error as { name?: string })?.name === 'AbortError' || state.abortSignal.aborted) {
+          if (this.shuttingDown) state.abortedByShutdown = true;
+          this.logger.log(`Batch ${batch.batchId} delay aborted at index ${i}`);
+          return false;
+        }
+        throw error;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * The row stopped being PROCESSING under this run. CANCELLED, or a row deleted with its session, is
+   * a cancel, reconciled by finalizeBatch. FAILED was written by another node's reap after it took the
+   * session over (COMPLETED is matched too, though only this run writes it); that status is the
+   * batch's outcome now, and this run only records what it sent.
+   */
+  private async noteRowLeftProcessing(batch: MessageBatch, state: BatchExecutionState, where: string): Promise<void> {
+    const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
+    if (fresh && ENDED_ELSEWHERE.has(fresh.status)) {
+      state.endedElsewhere = true;
+      this.logger.warn(`Batch ${batch.batchId} was ended elsewhere (${fresh.status}) ${where}; keeping that status`);
+      return;
+    }
+    state.cancelledByDb = true;
+    this.logger.log(`Batch ${batch.batchId} cancelled (DB) ${where}`);
+  }
+
+  /**
+   * Another writer set this row's status (a reap's FAILED, or a cancel that won the final write), but
+   * only this run knows which items it sent: record them, so the batch status reports the delivered
+   * items and a re-issue can leave them out. Guarded on that status; status, completedAt and the
+   * stripped payloads stay as the other writer left them.
+   */
+  private async keepResultsOnEndedRow(
+    batch: MessageBatch,
+    results: BatchMessageResult[],
+    status: BatchStatus = BatchStatus.FAILED,
+    progress: BatchProgress = batch.progress,
+  ): Promise<void> {
+    await this.batchRepository.update(
+      { id: batch.id, status },
+      { progress, results, currentIndex: batch.currentIndex },
+    );
+  }
+
+  private async finalizeBatch(batch: MessageBatch, state: BatchExecutionState): Promise<void> {
+    const { results } = state;
+    if (state.endedElsewhere) return this.keepResultsOnEndedRow(batch, results);
+    // Preserve the batch and its remaining messages when paused.
+if (state.paused) {
+  const pausedRows = await this.batchRepository.update(
+    { id: batch.id, status: BatchStatus.PROCESSING },
+    {
+      status: BatchStatus.PAUSED,
+      progress: batch.progress,
+      results,
+      currentIndex: batch.currentIndex,
+    },
+  );
+
+  if (pausedRows.affected) {
+    batch.status = BatchStatus.PAUSED;
+    this.pausedBatches.delete(batch.id);
+    batch.results = results;
+    this.logger.log(`Batch ${batch.batchId} is now PAUSED`);
+    return;
+  }
+
+  await this.noteRowLeftProcessing(batch, state, 'while pausing');
+  if (state.endedElsewhere) {
+    return this.keepResultsOnEndedRow(batch, results);
+  }
+}
+    // Final update. `batch` still holds the in-memory PROCESSING status from the start, so the
+    // terminal status is re-derived from the cancellation signals (DB + in-memory flag) rather than
+    // saved blindly. The re-read below narrows the race window so the reconciled counters stay
+    // consistent in the common case; the guarded write after it closes what remains.
+    if (!state.cancelledByDb) {
+      const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
+      if (fresh?.status === BatchStatus.CANCELLED) {
+        state.cancelledByDb = true;
+      } else if (fresh && ENDED_ELSEWHERE.has(fresh.status)) {
+        this.logger.warn(`Batch ${batch.batchId} was ended elsewhere (${fresh.status}); keeping that status`);
+        return this.keepResultsOnEndedRow(batch, results);
+      }
+    }
+    const cancelled = state.cancelledByDb || !this.processingBatches.get(batch.id);
+    batch.status = resolveFinalBatchStatus(cancelled, state.stoppedOnError || state.abortedByShutdown, batch.progress);
+    // Counters reconciled the same way cancelBatch does, for a CANCELLED row only. A copy: a write that
+    // loses to a reap records the unreconciled counters, since that cancel never took effect.
+    const cancelledProgress: BatchProgress = { ...batch.progress, cancelled: batch.progress.pending, pending: 0 };
+    batch.completedAt = new Date();
+    batch.results = results;
+    // The batch is terminal now (never resumed), so drop the base64 media payloads before persisting —
+    // otherwise the message_batches row retains multi-MB media forever.
+    stripBatchMediaPayloads(batch.messages);
+    const terminal = {
+      status: batch.status,
+      progress: cancelled ? cancelledProgress : batch.progress,
+      results,
+      currentIndex: batch.currentIndex,
+      completedAt: batch.completedAt,
+      messages: batch.messages,
+    } as QueryDeepPartialEntity<MessageBatch>;
+    if (batch.status === BatchStatus.CANCELLED) {
+      // Write the reconciled counters over cancelBatch's own (possibly earlier, staler) write, but
+      // never over a batch another node's reap failed meanwhile. An UPDATE, not a save: a row deleted
+      // with its session also reads as a cancel, and save() would INSERT it back.
+      const reconciled = await this.batchRepository.update(
+        { id: batch.id, status: In([BatchStatus.PROCESSING, BatchStatus.CANCELLED]) },
+        terminal,
+      );
+      // A reap that failed the batch after the re-read above keeps its status; the items this run sent
+      // still go on the row (a no-op for a row deleted with its session).
+      if (!reconciled.affected) await this.keepResultsOnEndedRow(batch, results);
+    } else {
+      // A cancel or a reap may have committed after the re-read above; the guard IN the UPDATE makes
+      // this terminal write unable to replace either. Zero affected rows means one of them won the
+      // final race: its status stands, and this run still records what it sent, with the counters
+      // reconciled for a cancel.
+      const finalized = await this.batchRepository.update({ id: batch.id, status: BatchStatus.PROCESSING }, terminal);
+      if (!finalized.affected) {
+        const stored = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
+        batch.status = stored?.status ?? BatchStatus.CANCELLED;
+        if (batch.status === BatchStatus.FAILED) {
+          await this.keepResultsOnEndedRow(batch, results);
+        } else if (batch.status === BatchStatus.CANCELLED && stored) {
+          await this.keepResultsOnEndedRow(batch, results, BatchStatus.CANCELLED, cancelledProgress);
+        }
+        this.logger.log(`Batch ${batch.batchId} left PROCESSING just before completion; keeping ${batch.status}`);
+      }
+    }
+
+    this.logger.log(`Batch ${batch.batchId} completed: ${batch.progress.sent} sent, ${batch.progress.failed} failed`);
+  }
+
+  /**
+   * Require the field the item's type sends: a non-empty text for a text item, a url or base64 under
+   * the matching media key otherwise. The DTO cannot express this per type, so it runs at batch
+   * creation (a 400) and again per item after variables and the message:sending gate.
+   */
+    private readonly uploadCache = new Map<
+    string,
+    { data: Buffer; filename: string; mimetype: string; timer: NodeJS.Timeout }
+  >();
+
+  /**
+   * One read of an uploaded file per campaign: sends run one at a time, so the Buffer is shared by every
+   * recipient. At most two files are held, and an idle one is dropped after 15 minutes.
+   */
+  private async loadUploadedForSend(id: string, apiKeyId: string, sessionId: string) {
+    const key = apiKeyId + ':' + sessionId + ':' + id;
+    const hit = this.uploadCache.get(key);
+    if (hit) {
+      hit.timer.refresh();
+      return hit;
+    }
+    if (!this.uploadedMediaService) throw new BadRequestException('Uploaded media service is unavailable.');
+    const uploaded = await this.uploadedMediaService.getForSend(id, apiKeyId, sessionId);
+    while (this.uploadCache.size >= 2) {
+      const oldest = this.uploadCache.keys().next().value;
+      if (oldest === undefined) break;
+      clearTimeout(this.uploadCache.get(oldest)?.timer);
+      this.uploadCache.delete(oldest);
+    }
+    const timer = setTimeout(() => this.uploadCache.delete(key), 15 * 60 * 1000);
+    timer.unref();
+    const entry = { data: uploaded.data, filename: uploaded.filename, mimetype: uploaded.mimetype, timer };
+    this.uploadCache.set(key, entry);
+    return entry;
+  }
+
+  private async resolveUploadedMedia(
+  apiKeyId: string | null,
+  sessionId: string,
+  type: string,
+  content: BulkMessageContent,
+): Promise<BulkMessageContent> {
+  if (type === 'text') return content;
+
+  const media = content[type as 'image' | 'video' | 'audio' | 'document'];
+
+  if (!media?.uploadedMediaId) return content;
+
+  if (!apiKeyId) {
+    throw new BadRequestException('Uploaded media batch owner is unavailable.');
+  }
+
+  if (!this.uploadedMediaService) {
+    throw new BadRequestException('Uploaded media service is unavailable.');
+  }
+
+  const uploaded = await this.loadUploadedForSend(media.uploadedMediaId, apiKeyId, sessionId);
+
+  return {
+    ...content,
+    [type]: {
+      ...media,
+      buffer: uploaded.data,
+      filename: uploaded.filename,
+      mimetype: uploaded.mimetype,
+    },
+  };
+}
+  private assertItemContent(type: string, content: BulkMessageContent, beforeRender = false): void {
+    // A mention may be a placeholder until it is rendered, so the DTO accepts it unchecked. What is sent is
+    // held to the single-send rule: a malformed WID reaches the engine as an opaque failure otherwise.
+    const mentions = content?.mentions;
+    if (
+      !beforeRender &&
+      mentions != null &&
+      (!Array.isArray(mentions) ||
+        mentions.length > MENTIONS_MAX ||
+        Array.from(mentions).some(
+          wid => typeof wid !== 'string' || wid.length > MENTION_WID_MAX_LENGTH || !isMentionWid(wid),
+        ))
+    ) {
+      throw new BadRequestException('content.mentions must contain bounded individual WIDs');
+    }
+    if (type === 'text') {
+      if (typeof content?.text !== 'string' || !content.text) {
+        throw new BadRequestException('A text item requires a non-empty content.text');
+      }
+      return;
+    }
+    const media = content?.[type as 'image' | 'video' | 'audio' | 'document'];
+   if (stripBase64DataUri(media?.base64) || media?.uploadedMediaId) return;
+    if (!media?.url) {
+      throw new BadRequestException(
+  `A ${type} item requires a URL, base64 data, or uploadedMediaId`,
+);
+    }
+    // Checked here rather than on the DTO because `variables` may supply the whole URL: before
+    // rendering, a value holding a placeholder is left to the per-item check, which sees the rendered
+    // (and plugin-rewritten) URL.
+    if (!(beforeRender && typeof media.url === 'string' && media.url.includes('{'))) {
+      if (!isMediaUrl(media.url)) {
+        throw new BadRequestException(`content.${type}.url must be an absolute http(s) URL`);
+      }
+      // The loader refuses it as well, but only item by item once the batch is accepted.
+      if (urlCarriesCredentials(media.url)) {
+        throw new BadRequestException(`content.${type}.url must not contain credentials (userinfo)`);
+      }
+    }
+  }
+
+  /**
+   * Bound one content payload's base64 media to the shared media byte cap. Runs at batch creation
+   * and again per item after template variables and the message:sending gate are applied — both
+   * can grow (or empty out) a payload relative to what was verified at create time.
+   */
+  private assertContentMediaWithinCap(content: BulkMessageContent): void {
+    for (const media of [content?.image, content?.video, content?.audio, content?.document]) {
+      const base64 = stripBase64DataUri(media?.base64);
+     if (media?.base64 !== undefined && !base64 && !media.url && !media.uploadedMediaId) {
+        throw new BadRequestException('Either url or base64 must be provided for bulk media');
+      }
+      assertBase64WithinMediaCap(base64);
+    }
+  }
+
+  /**
+   * An item that carries `variables` has opted into templating, so a `{{key}}` still in the rendered
+   * text or caption means a value is missing. Fail THIS item (it is reported, and can be retried) rather
+   * than send the literal placeholder to a customer.
+   */
+  private assertNoUnresolvedPlaceholders(content: BulkMessageContent, variables?: Record<string, string>): void {
+    if (!variables) return;
+    const left = new Set<string>();
+    for (const field of ['text', 'caption'] as const) {
+      const value = content[field];
+      if (typeof value !== 'string') continue;
+      for (const match of value.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)) left.add(match[1]);
+    }
+    if (left.size > 0) throw new UnresolvedPlaceholderError([...left]);
+  }
+
+  private applyVariables(content: BulkMessageContent, variables?: Record<string, string>): BulkMessageContent {
+    if (!variables) return content;
+
+    // Cap the RENDERED result, mirroring the single-send template path. `content.text` is
+    // @MaxLength(4096)-validated on the way in, but that runs BEFORE substitution, so a caller-supplied
+    // variable inflates a small item without bound: the request body stays far under the in-flight body
+    // budget while each rendered item does not. Rejected (never truncated), which fails this item the
+    // way a pacing refusal does rather than handing the engine and the messages.body column a string
+    // of arbitrary size.
+    const maxChars =
+      this.configService?.get<number>('template.renderMaxChars', DEFAULT_TEMPLATE_RENDER_MAX_CHARS) ??
+      DEFAULT_TEMPLATE_RENDER_MAX_CHARS;
+
+    // Delegate to the shared renderer so the gateway exposes one templating syntax (#69). It
+    // substitutes canonical `{{name}}` placeholders and still honors the legacy single-brace
+    // `{name}` this endpoint historically used (deprecated — prefer `{{name}}`).
+    const replaceVars = (str: string): string => renderTemplate(str, variables);
+
+    const processValue = (value: unknown): unknown => {
+      if (typeof value === 'string') {
+        return replaceVars(value);
+      }
+      if (Array.isArray(value)) {
+        return value.map(processValue);
+      }
+      if (typeof value === 'object' && value !== null) {
+        const result: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          result[k] = processValue(v);
+        }
+        return result;
+      }
+      return value;
+    };
+
+    // Sizes are measured before anything is rendered. One placeholder repeated through a small string
+    // multiplies a large variable (see renderedLength), so checking the finished text would mean
+    // allocating it first, for every string of the item at once.
+    const lengthOf = (str: string): number => {
+      try {
+        return renderedLength(str, variables);
+      } catch (error) {
+        throw error instanceof TemplateRenderError ? new BadRequestException(error.message) : error;
+      }
+    };
+    // The strings with a cap of their own, which the growth total below leaves out.
+    const hasOwnCap = /^(text|caption|(image|video|audio|document)\.base64)$/;
+    const forEachOtherString = (value: unknown, visit: (str: string) => void, path = ''): void => {
+      if (typeof value === 'string') {
+        if (!hasOwnCap.test(path)) visit(value);
+      } else if (Array.isArray(value)) {
+        value.forEach(item => forEachOtherString(item, visit, path));
+      } else if (typeof value === 'object' && value !== null) {
+        for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+          forEachOtherString(item, visit, path ? `${path}.${key}` : key);
+        }
+      }
+    };
+
+    // Cap the MESSAGE, not the payload. Substitution runs over the whole content tree (a URL or a
+    // filename may carry a placeholder too), but this cap bounds the text-bearing fields: `base64` holds
+    // media, which has the media byte cap (MEDIA_DOWNLOAD_MAX_BYTES), three orders of magnitude above this
+    // one. Capping every string rejected the most natural bulk request there is, a personalised media send,
+    // because a 100 KB image is ~137,000 base64 characters.
+    for (const field of ['text', 'caption'] as const) {
+      const value = content[field];
+      const length = typeof value === 'string' ? lengthOf(value) : 0;
+      if (length > maxChars) {
+        throw new BadRequestException(
+          `Rendered ${field} is ${length} characters, over the ${maxChars}-character limit`,
+        );
+      }
+    }
+    // Media is held to its own cap on the length it will render to: the exact check on the finished string
+    // (assertContentMediaWithinCap) runs after the render, which would already have built it.
+    for (const kind of ['image', 'video', 'audio', 'document'] as const) {
+      const base64 = content[kind]?.base64;
+      if (typeof base64 === 'string') assertBase64LengthWithinMediaCap(lengthOf(base64));
+    }
+    // The remaining strings (a URL, a filename) are not bounded one by one, but together they may not grow the
+    // item by more than the text cap.
+    let added = 0;
+    forEachOtherString(content, str => {
+      added += Math.max(0, lengthOf(str) - str.length);
+    });
+    if (added > maxChars) {
+      throw new BadRequestException(
+        `Rendered content grows by ${added} characters, over the ${maxChars}-character limit`,
+      );
+    }
+    return processValue(content) as BulkMessageContent;
+  }
+
+  /**
+   * Persist a successfully-sent batch message via the shared single-send persistence path, so it
+   * shows up in chat history and stats like any other outgoing message. Best-effort: a persistence
+   * failure must never flip a message that actually went out to FAILED.
+   */
+  private async persistSentMessage(
+    sessionId: string,
+    chatId: string,
+    type: string,
+    content: BulkMessageContent,
+    result: MessageResult,
+    lifetime: SessionWriteScope,
+  ): Promise<void> {
+    // Store what sendMessage sent: the media under the item's own type key, and the caption for a
+    // media item (audio carries none; captionless documents fall back to their filename). Other
+    // keys on the item were never delivered.
+    const media = type === 'text' ? undefined : content[type as 'image' | 'video' | 'audio' | 'document'];
+    const body =
+      type === 'text'
+        ? content.text
+        : type === 'audio'
+          ? undefined
+          : type === 'document'
+            ? content.caption || media?.filename
+            : content.caption;
+    try {
+      await this.messageService.saveOutgoingMessage(
+        sessionId,
+        {
+          waMessageId: result.id,
+          chatId,
+          body: body ?? '',
+          type: messageTypeOf(type, content),
+          timestamp: result.timestamp,
+          status: MessageStatus.SENT,
+          metadata: media
+            ? {
+                media: {
+                  mimetype: this.mediaMimetype(type, content),
+                  data: stripBase64DataUri(media.base64) || media.url,
+                  filename: media.filename,
+                },
+              }
+            : undefined,
+        },
+        lifetime,
+      );
+    } catch (error) {
+      // Losing the dedup race to the own-send echo is no longer an error here — saveOutgoingMessage
+      // merges onto the echo's row. Anything reaching this point is a real persistence fault.
+      this.logger.warn(`Batch message persisted-after-send failed: ${String(error)}`);
+    }
+  }
+
+  /**
+   * The mimetype a media item is sent with, and so the one its row must record: a stored row with no
+   * mimetype cannot be served back from the media endpoint. An undeclared URL item gets the
+   * 'application/octet-stream' placeholder buildMediaInput uses, which both engines read as "unknown",
+   * so the fetched Content-Type wins. A voice note keeps ogg/opus either way, as on the single send.
+   */
+  private mediaMimetype(type: string, content: BulkMessageContent): string {
+    const media = content[type as 'image' | 'video' | 'audio' | 'document'];
+    if (media?.mimetype) return media.mimetype;
+    const hasBase64 = Boolean(stripBase64DataUri(media?.base64));
+    const dataUriMimetype = hasBase64 ? extractDataUriMimetype(media?.base64) : undefined;
+    if (dataUriMimetype) return dataUriMimetype;
+    if (type === 'audio' && content.audio?.ptt) return 'audio/ogg; codecs=opus';
+    if (!hasBase64) return 'application/octet-stream';
+    if (type === 'image') return 'image/jpeg';
+    if (type === 'video') return 'video/mp4';
+    if (type === 'audio') return 'audio/mpeg';
+    return 'application/octet-stream';
+  }
+
+  private sendMessage(
+    engine: IWhatsAppEngine,
+    chatId: string,
+    type: string,
+    content: BulkMessageContent,
+    linkPreview?: boolean,
+  ): Promise<MessageResult> {
+    if (content.buttons?.length) {
+      if (type === 'audio' || !['text', 'image', 'video', 'document'].includes(type)) {
+        throw new Error(`Quick reply buttons are not supported for ${type}`);
+      }
+      if (content.buttons.length > 3) throw new Error('Quick replies support a maximum of 3 buttons');
+      const mediaType = ['image', 'video', 'document'].includes(type) ? type as 'image' | 'video' | 'document' : undefined;
+      const mediaContent = type === 'image' ? content.image : type === 'video' ? content.video : type === 'document' ? content.document : undefined;
+      return engine.sendQuickReplyMessage(chatId, {
+        text: content.text || content.caption,
+        buttons: content.buttons.map((button, index) => ({ id: button.id || `quick_reply_${index + 1}`, text: button.text })),
+        ...(mediaType && mediaContent ? {
+          media: {
+            mimetype: this.mediaMimetype(type, content),
+            data: stripBase64DataUri(mediaContent.base64) || mediaContent.url || '',
+            filename: mediaContent.filename,
+            caption: content.caption || content.text,
+            mentions: content.mentions,
+          },
+          mediaType,
+        } : {}),
+        mentions: content.mentions,
+      });
+    }
+    switch (type) {
+      case 'text':
+        if (linkPreview !== undefined) {
+          return engine.sendTextMessage(
+            chatId,
+            content.text || '',
+            content.mentions?.length ? content.mentions : undefined,
+            { linkPreview },
+          );
+        }
+        return content.mentions?.length
+          ? engine.sendTextMessage(chatId, content.text || '', content.mentions)
+          : engine.sendTextMessage(chatId, content.text || '');
+      case 'image':
+        return engine.sendImageMessage(chatId, {
+          mimetype: this.mediaMimetype(type, content),
+          data: mediaData(content.image),
+          filename: content.image?.filename,
+          caption: content.caption,
+          mentions: content.mentions,
+        });
+      case 'video':
+        return engine.sendVideoMessage(chatId, {
+          mimetype: this.mediaMimetype(type, content),
+          data: mediaData(content.video),
+          filename: content.video?.filename,
+          caption: content.caption,
+          mentions: content.mentions,
+        });
+      case 'audio':
+        // Forwarded even though audio carries no caption: a mention tags the recipient through
+        // contextInfo without visible @text, which is why the single-send audio route accepts it too
+        // (see sendAudioMessage in baileys-messaging.ts). Dropping it here would accept the field and
+        // then deliver an untagged voice note with nothing to say so.
+        return engine.sendAudioMessage(chatId, {
+          mimetype: this.mediaMimetype(type, content),
+          data: mediaData(content.audio),
+          filename: content.audio?.filename,
+          ptt: content.audio?.ptt,
+          mentions: content.mentions,
+        });
+      case 'document':
+        return engine.sendDocumentMessage(chatId, {
+          mimetype: this.mediaMimetype(type, content),
+          data: mediaData(content.document),
+          filename: content.document?.filename,
+          caption: content.caption,
+          mentions: content.mentions,
+        });
+      default:
+        return Promise.reject(new Error(`Unsupported message type: ${type}`));
+    }
+  }
+
+  private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {
+    let delay = options.delayBetweenMessages;
+    if (options.randomizeDelay) {
+      delay += Math.random() * 2000; // Add 0-2 seconds random
+    }
+    return delay;
+  }
+}
+
+/** A bulk item whose rendered text or caption still holds a {{placeholder}}; the item is not sent. */
+export class UnresolvedPlaceholderError extends BadRequestException {
+  constructor(readonly placeholders: string[]) {
+    super(`Unresolved placeholder(s): ${placeholders.map(p => `{{${p}}}`).join(', ')}. The message was not sent.`);
+  }
+}
