@@ -1,8 +1,9 @@
-﻿{
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "https://openwa-yd1l.onrender.com/api/$1"
+      "source": "/api/:path*",
+      "destination": "https://openwa-yd1l.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
