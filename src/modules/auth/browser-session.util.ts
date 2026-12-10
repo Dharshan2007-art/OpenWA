@@ -165,11 +165,11 @@ export function isSecureCookieRequest(
 
 export function formatSessionSetCookie(token: string, maxAgeSeconds: number, secure: boolean): string {
   const maxAge = Math.max(0, Math.floor(maxAgeSeconds));
-  return `${BROWSER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  return `${BROWSER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=None; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
 export function formatSessionClearCookie(secure: boolean): string {
-  return `${BROWSER_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? '; Secure' : ''}`;
+  return `${BROWSER_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=None; Path=/; Max-Age=0${secure ? '; Secure' : ''}`;
 }
 
 function parseHttpOrigin(origin: string | undefined): URL | null {

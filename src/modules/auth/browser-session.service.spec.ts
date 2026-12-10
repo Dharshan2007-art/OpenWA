@@ -121,15 +121,15 @@ describe('browser-session.util', () => {
     expect(isSecureCookieRequest({ secure: true, headers: {} }, [])).toBe(false);
   });
 
-  it('formats HttpOnly SameSite=Strict Set-Cookie headers for set and clear', () => {
+  it('formats HttpOnly SameSite=None Set-Cookie headers for set and clear', () => {
     expect(formatSessionSetCookie('tok123', 3600, false)).toBe(
-      'openwa_session=tok123; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600',
+      'openwa_session=tok123; HttpOnly; SameSite=None; Path=/; Max-Age=3600',
     );
     expect(formatSessionSetCookie('tok123', 3600, true)).toBe(
-      'openwa_session=tok123; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600; Secure',
+      'openwa_session=tok123; HttpOnly; SameSite=None; Path=/; Max-Age=3600; Secure',
     );
     expect(formatSessionClearCookie(true)).toBe(
-      'openwa_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure',
+      'openwa_session=; HttpOnly; SameSite=None; Path=/; Max-Age=0; Secure',
     );
   });
 
@@ -748,7 +748,7 @@ describe('BrowserSessionController', () => {
     expect(Object.keys(deleteResponses)).toContain('403');
   });
 
-  it('POST /auth/session mints opaque cookie with HttpOnly SameSite=Strict and never leaks secrets in body', async () => {
+  it('POST /auth/session mints opaque cookie with HttpOnly SameSite=None and never leaks secrets in body', async () => {
     createSession.mockResolvedValue({
       token: 'opaque-browser-token',
       session: { id: 'bs-1' },
@@ -783,7 +783,7 @@ describe('BrowserSessionController', () => {
     expect(JSON.stringify(body)).not.toContain('opaque-browser-token');
     expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
-      'openwa_session=opaque-browser-token; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600; Secure',
+      'openwa_session=opaque-browser-token; HttpOnly; SameSite=None; Path=/; Max-Age=3600; Secure',
     );
     expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
   });
@@ -867,7 +867,7 @@ describe('BrowserSessionController', () => {
     expect(revokeByToken).toHaveBeenCalledWith('tok-logout');
     expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
-      'openwa_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure',
+      'openwa_session=; HttpOnly; SameSite=None; Path=/; Max-Age=0; Secure',
     );
 
     revokeByToken.mockClear();
@@ -880,7 +880,7 @@ describe('BrowserSessionController', () => {
     expect(revokeByToken).not.toHaveBeenCalled();
     expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
-      'openwa_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+      'openwa_session=; HttpOnly; SameSite=None; Path=/; Max-Age=0',
     );
 
     // Behind a TLS-terminating reverse proxy over plain HTTP with TRUSTED_PROXIES=[]:
@@ -929,7 +929,7 @@ describe('BrowserSessionController', () => {
       );
       expect(setHeaderTrue).toHaveBeenCalledWith(
         'Set-Cookie',
-        'openwa_session=cfg-override-token; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600; Secure',
+        'openwa_session=cfg-override-token; HttpOnly; SameSite=None; Path=/; Max-Age=3600; Secure',
       );
 
       // Force Secure=false on an HTTPS request via ConfigService.
@@ -945,7 +945,7 @@ describe('BrowserSessionController', () => {
       );
       expect(setHeaderFalse).toHaveBeenCalledWith(
         'Set-Cookie',
-        'openwa_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+        'openwa_session=; HttpOnly; SameSite=None; Path=/; Max-Age=0',
       );
     } finally {
       if (savedSecure === undefined) delete process.env.DASHBOARD_SESSION_COOKIE_SECURE;
