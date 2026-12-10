@@ -51,6 +51,7 @@ const dataEntities = [
   sourceGlob('..', 'modules', 'template', '**', '*.entity{.ts,.js}'),
   sourceGlob('..', 'engine', '**', '*.entity{.ts,.js}'),
   sourceGlob('..', 'modules', 'integration', '**', '*.entity{.ts,.js}'),
+  sourceGlob('..', 'modules', 'whatsapp-cloud', '**', '*.entity{.ts,.js}'),
   sourceGlob('..', 'modules', 'status-store', '**', '*.entity{.ts,.js}'),
   sourceGlob('..', 'modules', 'automation', '**', '*.entity{.ts,.js}'),
 ];

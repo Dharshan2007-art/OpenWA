@@ -421,6 +421,22 @@ export default () => ({
     allowUnsigned: process.env.ALLOW_UNSIGNED_INGRESS === 'true',
   },
 
+  // Official Meta WhatsApp Cloud API (coexists with Baileys / whatsapp-web.js; off by default).
+  // Secrets stay in host env (Render); status endpoints never return their values.
+  whatsappCloud: {
+    enabled: process.env.WHATSAPP_CLOUD_API_ENABLED === 'true',
+    version: (() => {
+      const raw = process.env.WHATSAPP_CLOUD_API_VERSION?.trim();
+      if (!raw) return 'v22.0';
+      return raw.startsWith('v') ? raw : `v${raw}`;
+    })(),
+    phoneNumberIdConfigured: Boolean(process.env.WHATSAPP_CLOUD_API_PHONE_NUMBER_ID?.trim()),
+    businessAccountIdConfigured: Boolean(process.env.WHATSAPP_CLOUD_API_BUSINESS_ACCOUNT_ID?.trim()),
+    accessTokenConfigured: Boolean(process.env.WHATSAPP_CLOUD_API_ACCESS_TOKEN?.trim()),
+    appSecretConfigured: Boolean(process.env.WHATSAPP_CLOUD_API_APP_SECRET?.trim()),
+    verifyTokenConfigured: Boolean(process.env.WHATSAPP_CLOUD_API_VERIFY_TOKEN?.trim()),
+  },
+
   // Status/Stories store configuration
   status: {
     // Per-file cap on status media persisted to disk/S3 (default 10 MiB). A status whose media exceeds

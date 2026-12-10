@@ -87,6 +87,13 @@ export enum AuditAction {
   INFRA_DATA_IMPORTED = 'infra_data_imported',
   INFRA_STORAGE_EXPORTED = 'infra_storage_exported',
   INFRA_STORAGE_IMPORTED = 'infra_storage_imported',
+
+  // Official Meta WhatsApp Cloud API (coexists with Baileys / whatsapp-web.js).
+  WHATSAPP_CLOUD_MESSAGE_SENT = 'whatsapp_cloud_message_sent',
+  WHATSAPP_CLOUD_MESSAGE_FAILED = 'whatsapp_cloud_message_failed',
+  WHATSAPP_CLOUD_MESSAGE_RECEIVED = 'whatsapp_cloud_message_received',
+  WHATSAPP_CLOUD_STATUS_RECEIVED = 'whatsapp_cloud_status_received',
+  WHATSAPP_CLOUD_CONNECTION_TESTED = 'whatsapp_cloud_connection_tested',
 }
 
 export enum AuditSeverity {

@@ -1836,3 +1836,36 @@ export const misApi = {
     return request<T>(`/mis/${path}?${query.toString()}`);
   },
 };
+
+// =============================================================================
+// WhatsApp Cloud API (Meta official) — secrets never returned
+// =============================================================================
+
+export interface WhatsAppCloudStatus {
+  enabled: boolean;
+  configured: boolean;
+  missingConfig: string[];
+  version: string;
+  phoneNumberIdConfigured: boolean;
+  phoneNumberIdMasked: string | null;
+  businessAccountIdConfigured: boolean;
+  businessAccountIdMasked: string | null;
+  accessTokenConfigured: boolean;
+  appSecretConfigured: boolean;
+  verifyTokenConfigured: boolean;
+  webhookPath: string;
+  callbackUrlHint: string;
+  coexistenceNote: string;
+}
+
+export interface WhatsAppCloudConnectionTest {
+  ok: boolean;
+  phoneNumberId: string;
+  displayPhoneNumber?: string;
+}
+
+export const whatsappCloudApi = {
+  getStatus: () => request<WhatsAppCloudStatus>('/whatsapp-cloud/status'),
+  testConnection: () =>
+    request<WhatsAppCloudConnectionTest>('/whatsapp-cloud/test-connection', { method: 'POST' }),
+};

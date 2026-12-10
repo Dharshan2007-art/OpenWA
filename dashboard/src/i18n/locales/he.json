@@ -74,7 +74,8 @@
     "infrastructure": "תשתית",
     "plugins": "תוספים",
     "logs": "לוגים",
-    "mis": "MIS Reports"
+    "mis": "MIS Reports",
+    "whatsappCloud": "Cloud API"
   },
   "chats": {
     "edited": "נערך",
@@ -1497,5 +1498,45 @@
       "current": "Session זה"
     },
     "loading": "מחפש…"
+  },
+  "cloudApi": {
+    "title": "WhatsApp Cloud API",
+    "subtitle": "Official Meta WhatsApp Business Cloud API — separate from Baileys and WhatsApp Web.js sessions.",
+    "loading": "Loading Cloud API status…",
+    "loadError": "Could not load Cloud API status.",
+    "statusHeading": "Integration status",
+    "statusDisabled": "Disabled (set WHATSAPP_CLOUD_API_ENABLED=true on the host)",
+    "statusEnabledConfigured": "Enabled and configured",
+    "statusEnabledIncomplete": "Enabled but missing required environment variables",
+    "tokenLabel": "Access token",
+    "appSecretLabel": "App secret",
+    "verifyTokenLabel": "Verify token",
+    "configured": "set",
+    "missing": "missing",
+    "version": "Graph API version",
+    "phoneNumberId": "Phone Number ID",
+    "businessAccountId": "Business Account ID",
+    "notSet": "not set",
+    "missingEnv": "Missing on host",
+    "refresh": "Refresh",
+    "testConnection": "Test connection",
+    "testOk": "Graph API connection succeeded",
+    "testOkWithNumber": "Connected — {{number}}",
+    "testFailed": "Connection test failed",
+    "callbackHeading": "Meta Callback URL",
+    "callbackHelp": "Paste this URL into Meta Developer Dashboard → WhatsApp → Configuration → Callback URL. Subscribe to the messages field.",
+    "copy": "Copy",
+    "copied": "Callback URL copied",
+    "copyFailed": "Could not copy URL",
+    "setupHeading": "Setup (Meta Developer Dashboard + Render)",
+    "setup": {
+      "step1": "Create or open a Meta Developer App and add the WhatsApp product.",
+      "step2": "In WhatsApp → API Setup, copy Phone Number ID and (optionally) WhatsApp Business Account ID.",
+      "step3": "Generate a permanent System User access token with whatsapp_business_messaging and whatsapp_business_management.",
+      "step4": "Set WHATSAPP_CLOUD_API_* variables in Render (or docker-compose env). Do not commit secrets.",
+      "step5": "Set Callback URL to the value shown above and a Verify Token matching WHATSAPP_CLOUD_API_VERIFY_TOKEN.",
+      "step6": "Subscribe the app to the messages webhook field, then use Test connection here."
+    },
+    "secretsNote": "Secrets are never returned to this browser. Edit them only in Render / host environment variables."
   }
 }

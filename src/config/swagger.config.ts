@@ -30,6 +30,7 @@ export const PUBLIC_PATHS = [
   '/api/health/ready',
   '/api/infra/health',
   '/api/ingress/{pluginId}/{instanceId}/{path}',
+  '/api/whatsapp-cloud/webhook',
 ];
 
 // Single @Public() operations on paths that also host authenticated methods.

@@ -742,6 +742,9 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     // Read with `=== 'true'` by the plugin ingress gate: a typo turns an intentional
     // `ALLOW_UNSIGNED_INGRESS=true` back off, and a route the operator meant to open stops loading.
     'ALLOW_UNSIGNED_INGRESS',
+    // Official Meta WhatsApp Cloud API opt-in. `=== 'true'`: a typo leaves Cloud API off (safe default)
+    // while Baileys / whatsapp-web.js continue to work.
+    'WHATSAPP_CLOUD_API_ENABLED',
     // `=== 'true'`; already refused outright in production, but a typo in development silently
     // withholds the dev key the operator asked for.
     'ALLOW_DEV_API_KEY',
@@ -857,6 +860,27 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   const webVersionError = webVersionPinConfigError(config);
   if (webVersionError) {
     errors.push(webVersionError);
+  }
+
+  // Meta WhatsApp Cloud API: when enabled, require the secrets needed for webhook verify + Graph send.
+  // Business Account ID is optional for message send. Secrets must never be empty placeholders.
+  if (config.WHATSAPP_CLOUD_API_ENABLED === 'true') {
+    for (const key of [
+      'WHATSAPP_CLOUD_API_ACCESS_TOKEN',
+      'WHATSAPP_CLOUD_API_PHONE_NUMBER_ID',
+      'WHATSAPP_CLOUD_API_APP_SECRET',
+      'WHATSAPP_CLOUD_API_VERIFY_TOKEN',
+    ]) {
+      if (!str(key)) {
+        errors.push(`WHATSAPP_CLOUD_API_ENABLED=true requires ${key}`);
+      }
+    }
+  }
+  const cloudVersion = str('WHATSAPP_CLOUD_API_VERSION');
+  if (cloudVersion !== undefined && !/^v?\d+\.\d+$/.test(cloudVersion)) {
+    errors.push(
+      `WHATSAPP_CLOUD_API_VERSION must look like "v22.0" or "22.0" (got ${JSON.stringify(cloudVersion)})`,
+    );
   }
 
   if (errors.length > 0) {

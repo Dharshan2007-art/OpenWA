@@ -119,6 +119,7 @@ const dataConnection = (): DataSource =>
       join(repoRoot, 'src/modules/template/**/*.entity{.ts,.js}'),
       join(repoRoot, 'src/engine/**/*.entity{.ts,.js}'),
       join(repoRoot, 'src/modules/integration/**/*.entity{.ts,.js}'),
+      join(repoRoot, 'src/modules/whatsapp-cloud/**/*.entity{.ts,.js}'),
       join(repoRoot, 'src/modules/status-store/**/*.entity{.ts,.js}'),
       join(repoRoot, 'src/modules/automation/**/*.entity{.ts,.js}'),
     ],
