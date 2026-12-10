@@ -2495,7 +2495,7 @@ describe('InfraConfigController.getConfig reflects environment-pinned values (#1
     (fs.existsSync as jest.Mock).mockReturnValue(true);
     (fs.readFileSync as jest.Mock).mockReturnValue('ENGINE_TYPE=baileys\n');
 
-    expect(newController().getConfig().engine.type).toBe('whatsapp-web.js');
+    expect(newController().getConfig().engine.type).toBe('baileys');
 
     (fs.existsSync as jest.Mock).mockReturnValue(false);
     (fs.readFileSync as jest.Mock).mockReturnValue('');

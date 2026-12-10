@@ -18,7 +18,7 @@ if [ "$(id -u)" != 0 ]; then
   done
 fi
 
-mkdir -p /app/data/sessions /app/data/media /app/data/plugins
+mkdir -p /app/data/sessions /app/data/media /app/data/plugins /app/data/baileys
 
 # Chromium leaves SingletonLock/SingletonSocket/SingletonCookie in each session profile and does
 # not remove them on an unclean shutdown; stale locks block the next launch ("profile appears to be

@@ -42,7 +42,7 @@ export class EngineFactory implements OnModuleInit {
     private readonly chatStateStore: ChatStateStoreService,
     private readonly storedChatPreviews?: StoredChatPreviewService,
   ) {
-    this.engineType = this.configService.get<string>('engine.type') ?? 'whatsapp-web.js';
+    this.engineType = this.configService.get<string>('engine.type') ?? 'baileys';
   }
 
   async onModuleInit(): Promise<void> {
