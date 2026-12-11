@@ -1,7 +1,18 @@
-﻿import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+﻿import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Logger,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
-import { scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { CurrentApiKey, HeaderAuthOnly, Public } from './decorators/auth.decorators';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
@@ -16,12 +27,15 @@ import {
   formatSessionSetCookie,
   isSecureCookieRequest,
 } from './browser-session.util';
+import { evaluateDashboardEmailPassword, readDashboardLoginApiKey } from './dashboard-email-login';
 import { EngineFactory } from '../../engine/engine.factory';
 import { presentedApiKey } from '../../common/security/bearer-token';
 
 @ApiTags('auth')
 @Controller('auth')
 export class BrowserSessionController {
+  private readonly logger = new Logger(BrowserSessionController.name);
+
   constructor(
     private readonly browserSessionService: BrowserSessionService,
     private readonly engineFactory: EngineFactory,
@@ -83,50 +97,34 @@ export class BrowserSessionController {
     // Public routes bypass ApiKeyGuard, so enforce browser CSRF checks here.
     assertBrowserCsrfSafe(req, trustedProxies);
 
-    const configuredEmail = process.env.DASHBOARD_LOGIN_EMAIL?.trim().toLowerCase();
-    const configuredHash = process.env.DASHBOARD_LOGIN_PASSWORD_HASH?.trim() ?? '';
-    const configuredApiKey = process.env.DASHBOARD_LOGIN_API_KEY?.trim();
-
-    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = typeof body?.password === 'string' ? body.password : '';
-
-    const parts = configuredHash.split(':');
-    if (
-      !configuredEmail ||
-      !configuredApiKey ||
-      parts.length !== 2 ||
-      !/^[a-f0-9]{32}$/i.test(parts[0]) ||
-      !/^[a-f0-9]{128}$/i.test(parts[1]) ||
-      email !== configuredEmail ||
-      !password ||
-      password.length > 1024
-    ) {
+    const passwordCheck = evaluateDashboardEmailPassword({
+      configuredEmail: process.env.DASHBOARD_LOGIN_EMAIL,
+      configuredHash: process.env.DASHBOARD_LOGIN_PASSWORD_HASH,
+      configuredApiKey: process.env.DASHBOARD_LOGIN_API_KEY,
+      submittedEmail: body?.email,
+      submittedPassword: body?.password,
+    });
+    if (!passwordCheck.ok) {
+      // Reason codes only — never log email, password, hash, or API key material.
+      this.logger.warn(`Dashboard email login rejected (${passwordCheck.reason})`);
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    const salt = Buffer.from(parts[0], 'hex');
-    const expected = Buffer.from(parts[1], 'hex');
-    const actual = scryptSync(password, salt, 64);
-
-    if (!timingSafeEqual(actual, expected)) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
+    const configuredApiKey = readDashboardLoginApiKey(process.env.DASHBOARD_LOGIN_API_KEY);
     const clientIp = resolveClientIp(req, trustedProxies);
     let apiKey: ApiKey;
 
     try {
-      apiKey = await this.authService.validateApiKey(
-        configuredApiKey,
-        clientIp,
-        undefined,
-        { recordUsage: false },
-      );
+      apiKey = await this.authService.validateApiKey(configuredApiKey, clientIp, undefined, {
+        recordUsage: false,
+      });
     } catch {
+      this.logger.warn('Dashboard email login rejected (api_key_invalid)');
       throw new UnauthorizedException('Dashboard login is not configured correctly');
     }
 
     if (apiKey.role !== ApiKeyRole.ADMIN) {
+      this.logger.warn('Dashboard email login rejected (api_key_not_admin)');
       throw new UnauthorizedException('Dashboard login is not configured correctly');
     }
 

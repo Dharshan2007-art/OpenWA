@@ -32,10 +32,13 @@ import { EventsGateway } from '../events/events.gateway';
 
 describe('browser-session.util', () => {
   const savedSecure = process.env.DASHBOARD_SESSION_COOKIE_SECURE;
+  const savedBaseUrl = process.env.BASE_URL;
 
   afterEach(() => {
     if (savedSecure === undefined) delete process.env.DASHBOARD_SESSION_COOKIE_SECURE;
     else process.env.DASHBOARD_SESSION_COOKIE_SECURE = savedSecure;
+    if (savedBaseUrl === undefined) delete process.env.BASE_URL;
+    else process.env.BASE_URL = savedBaseUrl;
   });
 
   it('bounds DASHBOARD_SESSION_TTL_MS within safe minimum and maximum limits', () => {
@@ -74,9 +77,15 @@ describe('browser-session.util', () => {
 
   it('computes Secure attribute from env override, direct TLS, or rightmost trusted-proxy X-Forwarded-Proto', () => {
     delete process.env.DASHBOARD_SESSION_COOKIE_SECURE;
+    delete process.env.BASE_URL;
 
     expect(isSecureCookieRequest({ secure: true, headers: {} }, [])).toBe(true);
     expect(isSecureCookieRequest({ secure: false, headers: { 'x-forwarded-proto': 'https' } }, [])).toBe(false);
+
+    // https BASE_URL covers TLS-terminated hosts (Render) without TRUSTED_PROXIES.
+    process.env.BASE_URL = 'https://aj-academy-whatsapp-cloud.onrender.com';
+    expect(isSecureCookieRequest({ secure: false, headers: {} }, [])).toBe(true);
+    delete process.env.BASE_URL;
 
     // Untrusted peer spoofing X-Forwarded-Proto is ignored.
     expect(
@@ -725,13 +734,26 @@ describe('BrowserSessionController', () => {
   const browserSessionService = { createSession, revokeByToken } as unknown as BrowserSessionService;
   const engineFactory = { getCurrentEngine: jest.fn(() => 'baileys') } as unknown as EngineFactory;
   const configService = { get: jest.fn(() => ['10.0.0.1']) } as unknown as ConfigService;
+  const authService = { validateApiKey: jest.fn() } as unknown as AuthService;
+  const savedBaseUrl = process.env.BASE_URL;
 
-  const controller = new BrowserSessionController(browserSessionService, engineFactory, configService);
+  const controller = new BrowserSessionController(
+    browserSessionService,
+    engineFactory,
+    configService,
+    authService,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
+    delete process.env.BASE_URL;
     (engineFactory.getCurrentEngine as jest.Mock).mockReturnValue('baileys');
     (configService.get as jest.Mock).mockReturnValue(['10.0.0.1']);
+  });
+
+  afterEach(() => {
+    if (savedBaseUrl === undefined) delete process.env.BASE_URL;
+    else process.env.BASE_URL = savedBaseUrl;
   });
 
   it('marks POST /auth/session as @HeaderAuthOnly() and DELETE /auth/session as @Public() with 403 CSRF OpenAPI response', () => {

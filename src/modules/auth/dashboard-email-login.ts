@@ -1,0 +1,113 @@
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+
+/**
+ * Dashboard email/password login is configured entirely from process env
+ * (`DASHBOARD_LOGIN_EMAIL`, `DASHBOARD_LOGIN_PASSWORD_HASH`, `DASHBOARD_LOGIN_API_KEY`).
+ * There is no interactive first-time email signup.
+ *
+ * Password hash format: `<16-byte-salt-hex>:<64-byte-scrypt-digest-hex>`
+ * (32 hex + ':' + 128 hex), verified with Node `scryptSync(password, salt, 64)`
+ * using default scrypt parameters.
+ */
+
+export type DashboardEmailLoginRejectReason =
+  | 'email_not_configured'
+  | 'api_key_not_configured'
+  | 'hash_not_configured'
+  | 'hash_malformed'
+  | 'email_mismatch'
+  | 'password_missing'
+  | 'password_too_long'
+  | 'password_mismatch';
+
+const SALT_HEX_RE = /^[a-f0-9]{32}$/i;
+const DIGEST_HEX_RE = /^[a-f0-9]{128}$/i;
+const MAX_PASSWORD_LENGTH = 1024;
+
+/** Strip one layer of wrapping single/double quotes (common when pasting into host env UIs). */
+export function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const start = trimmed[0];
+    const end = trimmed[trimmed.length - 1];
+    if ((start === '"' && end === '"') || (start === "'" && end === "'")) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+export function normalizeDashboardLoginEmail(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return stripWrappingQuotes(raw).toLowerCase();
+}
+
+export function readDashboardLoginPasswordHash(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return stripWrappingQuotes(raw);
+}
+
+export function readDashboardLoginApiKey(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return stripWrappingQuotes(raw);
+}
+
+export function parseDashboardPasswordHash(
+  hash: string,
+): { ok: true; saltHex: string; digestHex: string } | { ok: false } {
+  const parts = hash.split(':');
+  if (parts.length !== 2) return { ok: false };
+  const [saltHex, digestHex] = parts;
+  if (!SALT_HEX_RE.test(saltHex) || !DIGEST_HEX_RE.test(digestHex)) return { ok: false };
+  return { ok: true, saltHex, digestHex };
+}
+
+/**
+ * Validate email/password against configured env values.
+ * Does not touch the API key — callers validate ADMIN key separately after this succeeds.
+ * Never returns secret material; only a reject reason for safe diagnostics.
+ */
+export function evaluateDashboardEmailPassword(input: {
+  configuredEmail: string | undefined;
+  configuredHash: string | undefined;
+  configuredApiKey: string | undefined;
+  submittedEmail: unknown;
+  submittedPassword: unknown;
+}): { ok: true } | { ok: false; reason: DashboardEmailLoginRejectReason } {
+  const configuredEmail = normalizeDashboardLoginEmail(input.configuredEmail);
+  const configuredHash = readDashboardLoginPasswordHash(input.configuredHash);
+  const configuredApiKey = readDashboardLoginApiKey(input.configuredApiKey);
+
+  if (!configuredEmail) return { ok: false, reason: 'email_not_configured' };
+  if (!configuredApiKey) return { ok: false, reason: 'api_key_not_configured' };
+  if (!configuredHash) return { ok: false, reason: 'hash_not_configured' };
+
+  const parsed = parseDashboardPasswordHash(configuredHash);
+  if (!parsed.ok) return { ok: false, reason: 'hash_malformed' };
+
+  const email =
+    typeof input.submittedEmail === 'string' ? normalizeDashboardLoginEmail(input.submittedEmail) : '';
+  const password = typeof input.submittedPassword === 'string' ? input.submittedPassword : '';
+
+  if (!email || email !== configuredEmail) return { ok: false, reason: 'email_mismatch' };
+  if (!password) return { ok: false, reason: 'password_missing' };
+  if (password.length > MAX_PASSWORD_LENGTH) return { ok: false, reason: 'password_too_long' };
+
+  const salt = Buffer.from(parsed.saltHex, 'hex');
+  const expected = Buffer.from(parsed.digestHex, 'hex');
+  const actual = scryptSync(password, salt, 64);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    return { ok: false, reason: 'password_mismatch' };
+  }
+
+  return { ok: true };
+}
+
+/** Build a `salt:hash` value the same way operators should for DASHBOARD_LOGIN_PASSWORD_HASH. */
+export function hashDashboardPassword(password: string, salt: Buffer = randomBytes(16)): string {
+  if (salt.length !== 16) {
+    throw new Error('Dashboard password salt must be 16 bytes');
+  }
+  const digest = scryptSync(password, salt, 64);
+  return `${salt.toString('hex')}:${digest.toString('hex')}`;
+}

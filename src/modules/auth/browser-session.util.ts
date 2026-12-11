@@ -160,7 +160,12 @@ export function isSecureCookieRequest(
   const override = process.env.DASHBOARD_SESSION_COOKIE_SECURE?.trim();
   if (override === 'true') return true;
   if (override === 'false') return false;
-  return isHttpsTransportRequest(req, trustedProxies);
+  if (isHttpsTransportRequest(req, trustedProxies)) return true;
+  // SameSite=None cookies are rejected by browsers unless Secure. On hosts that terminate TLS
+  // in front of plain HTTP (e.g. Render) without TRUSTED_PROXIES, transport detection stays
+  // false — honor an https BASE_URL so dashboard sessions survive refresh on HTTPS deploys.
+  const baseUrl = process.env.BASE_URL?.trim();
+  return Boolean(baseUrl && /^https:\/\//i.test(baseUrl));
 }
 
 export function formatSessionSetCookie(token: string, maxAgeSeconds: number, secure: boolean): string {

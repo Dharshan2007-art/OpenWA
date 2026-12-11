@@ -1,0 +1,162 @@
+import { randomBytes } from 'node:crypto';
+import {
+  evaluateDashboardEmailPassword,
+  hashDashboardPassword,
+  normalizeDashboardLoginEmail,
+  parseDashboardPasswordHash,
+  readDashboardLoginApiKey,
+  readDashboardLoginPasswordHash,
+  stripWrappingQuotes,
+} from './dashboard-email-login';
+
+describe('dashboard-email-login', () => {
+  const password = 'correct-horse-battery-staple';
+  const salt = randomBytes(16);
+  const hash = hashDashboardPassword(password, salt);
+  const email = 'admin@aj-academy.example';
+  const apiKey = 'owa_k1_' + 'a'.repeat(64);
+
+  it('strips a single layer of wrapping quotes from env-like values', () => {
+    expect(stripWrappingQuotes(`"${hash}"`)).toBe(hash);
+    expect(stripWrappingQuotes(`'${email}'`)).toBe(email);
+    expect(stripWrappingQuotes(`  ${hash}  `)).toBe(hash);
+  });
+
+  it('normalizes emails to trimmed lowercase and strips wrapping quotes', () => {
+    expect(normalizeDashboardLoginEmail(` "Admin@AJ-Academy.Example" `)).toBe(email);
+  });
+
+  it('parses a well-formed salt:hash password digest', () => {
+    const parsed = parseDashboardPasswordHash(hash);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.saltHex).toHaveLength(32);
+      expect(parsed.digestHex).toHaveLength(128);
+    }
+  });
+
+  it('rejects a malformed hash', () => {
+    expect(parseDashboardPasswordHash('not-a-hash').ok).toBe(false);
+    expect(parseDashboardPasswordHash('abcd:efgh').ok).toBe(false);
+    expect(parseDashboardPasswordHash(`${'a'.repeat(32)}:${'b'.repeat(127)}`).ok).toBe(false);
+  });
+
+  it('accepts valid credentials', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: 'Admin@AJ-Academy.Example',
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it('accepts a hash wrapped in quotes (Render paste artifact)', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: `"${email}"`,
+        configuredHash: `"${hash}"`,
+        configuredApiKey: `"${apiKey}"`,
+        submittedEmail: email,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it('rejects an incorrect password', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: 'wrong-password',
+      }),
+    ).toEqual({ ok: false, reason: 'password_mismatch' });
+  });
+
+  it('rejects an incorrect email', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: 'other@example.com',
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'email_mismatch' });
+  });
+
+  it('rejects a malformed hash with a dedicated reason', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: 'bad',
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'hash_malformed' });
+  });
+
+  it('rejects missing environment variables with dedicated reasons', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: undefined,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'email_not_configured' });
+
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: undefined,
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'hash_not_configured' });
+
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: undefined,
+        submittedEmail: email,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'api_key_not_configured' });
+  });
+
+  it('rejects a missing or oversized password', () => {
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: '',
+      }),
+    ).toEqual({ ok: false, reason: 'password_missing' });
+
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: email,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: email,
+        submittedPassword: 'x'.repeat(1025),
+      }),
+    ).toEqual({ ok: false, reason: 'password_too_long' });
+  });
+
+  it('read helpers never return wrapping quotes', () => {
+    expect(readDashboardLoginPasswordHash(`"${hash}"`)).toBe(hash);
+    expect(readDashboardLoginApiKey(`'${apiKey}'`)).toBe(apiKey);
+  });
+});
