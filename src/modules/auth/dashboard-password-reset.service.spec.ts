@@ -75,6 +75,7 @@ describe('DashboardPasswordResetService', () => {
     mailService = {
       isConfigured: jest.fn().mockReturnValue(true),
       sendMail: jest.fn().mockResolvedValue({ sent: true }),
+      missingConfigKeys: jest.fn().mockReturnValue([]),
     };
     browserSessionService = { revokeByApiKeyId: jest.fn().mockResolvedValue(undefined) };
     authService = {
@@ -183,5 +184,33 @@ describe('DashboardPasswordResetService', () => {
   it('reports SMTP not configured via isMailConfigured', () => {
     mailService.isConfigured.mockReturnValue(false);
     expect(service.isMailConfigured()).toBe(false);
+  });
+
+  it('uses the env hash when no credential override exists for the configured email', async () => {
+    credentialRepo.findOne.mockResolvedValue(null);
+    expect(await service.getEffectivePasswordHash()).toBe(envHash);
+  });
+
+  it('uses a DB override only when it matches the current configured email', async () => {
+    const override = hashDashboardPassword('reset-password-value');
+    credentialRepo.findOne.mockResolvedValue({
+      emailNormalized: email,
+      passwordHash: override,
+    });
+    expect(await service.getEffectivePasswordHash()).toBe(override);
+  });
+
+  it('rejects reset confirm after the configured email changes', async () => {
+    await service.requestReset(email);
+    const html = String((mailService.sendMail.mock.calls[0][0] as { html: string }).html);
+    const rawToken = decodeURIComponent(html.match(/token=([^"&]+)/)![1]);
+
+    process.env.DASHBOARD_LOGIN_EMAIL = 'new-ops@aj-academy.example';
+    const result = await service.confirmReset({
+      token: rawToken,
+      password: 'new-strong-password',
+      confirmPassword: 'new-strong-password',
+    });
+    expect(result).toEqual({ ok: false, reason: 'token_invalid' });
   });
 });

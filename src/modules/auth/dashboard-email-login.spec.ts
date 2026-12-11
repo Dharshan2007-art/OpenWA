@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   dashboardLoginApiKeyMatchesMaster,
+  describeDashboardEmailMismatch,
   evaluateDashboardEmailPassword,
   evaluateDashboardPasswordPolicy,
   hashDashboardPassword,
@@ -29,6 +30,54 @@ describe('dashboard-email-login', () => {
 
   it('normalizes emails to trimmed lowercase and strips wrapping quotes', () => {
     expect(normalizeDashboardLoginEmail(` "Admin@AJ-Academy.Example" `)).toBe(email);
+  });
+
+  it('strips zero-width / NBSP paste artifacts and fullwidth at-signs from emails', () => {
+    expect(normalizeDashboardLoginEmail(`\uFEFF${email}\u200B`)).toBe(email);
+    expect(normalizeDashboardLoginEmail(`admin\u00A0@AJ-Academy.Example`)).toBe(email);
+    expect(normalizeDashboardLoginEmail('Admin＠AJ-Academy.Example')).toBe(email);
+  });
+
+  it('accepts a newly configured email and rejects the previous dummy address', () => {
+    const newEmail = 'real.ops@aj-academy.example';
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: newEmail,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: newEmail,
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      evaluateDashboardEmailPassword({
+        configuredEmail: newEmail,
+        configuredHash: hash,
+        configuredApiKey: apiKey,
+        submittedEmail: 'dummy@example.com',
+        submittedPassword: password,
+      }),
+    ).toEqual({ ok: false, reason: 'email_mismatch' });
+  });
+
+  it('falls back to the environment hash when no DB override exists for the new email', () => {
+    expect(resolveEffectiveDashboardPasswordHash(hash, null)).toBe(hash);
+    expect(resolveEffectiveDashboardPasswordHash(hash, undefined)).toBe(hash);
+    expect(resolveEffectiveDashboardPasswordHash(hash, '')).toBe(hash);
+  });
+
+  it('prefers a password override hashed for the current configured email', () => {
+    const override = hashDashboardPassword('override-password-value');
+    expect(resolveEffectiveDashboardPasswordHash(hash, override)).toBe(override);
+  });
+
+  it('describeDashboardEmailMismatch exposes only safe length/shape flags', () => {
+    const meta = describeDashboardEmailMismatch(email, 'other@example.com');
+    expect(meta.configuredPresent).toBe(true);
+    expect(meta.submittedPresent).toBe(true);
+    expect(meta.lengthsEqual).toBe(false);
+    expect(meta.bothHaveAt).toBe(true);
+    expect(JSON.stringify(meta)).not.toContain('@');
   });
 
   it('parses a well-formed salt:hash password digest', () => {

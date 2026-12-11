@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+﻿import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 /**
  * Dashboard email/password login is configured entirely from process env
@@ -39,9 +39,44 @@ export function stripWrappingQuotes(value: string): string {
   return trimmed;
 }
 
+/**
+ * Normalize configured/submitted dashboard emails for comparison.
+ * Strips wrapping quotes, Unicode whitespace / zero-width paste artifacts, and lowercases.
+ * NFKC collapses fullwidth punctuation (e.g. ï¼ ) that can sneak in from mobile paste.
+ */
 export function normalizeDashboardLoginEmail(raw: string | undefined): string {
   if (typeof raw !== 'string') return '';
-  return stripWrappingQuotes(raw).toLowerCase();
+  return stripWrappingQuotes(raw)
+    .normalize('NFKC')
+    .replace(/\s*@\s*/g, '@')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+/** Safe mismatch diagnostics â€” never includes email local-parts or domains. */
+export function describeDashboardEmailMismatch(
+  configuredEmail: string | undefined,
+  submittedEmail: unknown,
+): {
+  configuredPresent: boolean;
+  submittedPresent: boolean;
+  configuredLen: number;
+  submittedLen: number;
+  lengthsEqual: boolean;
+  bothHaveAt: boolean;
+} {
+  const configured = normalizeDashboardLoginEmail(configuredEmail);
+  const submitted =
+    typeof submittedEmail === 'string' ? normalizeDashboardLoginEmail(submittedEmail) : '';
+  return {
+    configuredPresent: configured.length > 0,
+    submittedPresent: submitted.length > 0,
+    configuredLen: configured.length,
+    submittedLen: submitted.length,
+    lengthsEqual: configured.length === submitted.length,
+    bothHaveAt: configured.includes('@') && submitted.includes('@'),
+  };
 }
 
 export function readDashboardLoginPasswordHash(raw: string | undefined): string {
@@ -95,7 +130,7 @@ export function parseDashboardPasswordHash(
 
 /**
  * Validate email/password against configured env values.
- * Does not touch the API key — callers validate ADMIN key separately after this succeeds.
+ * Does not touch the API key â€” callers validate ADMIN key separately after this succeeds.
  * Never returns secret material; only a reject reason for safe diagnostics.
  */
 export function evaluateDashboardEmailPassword(input: {

@@ -30,6 +30,7 @@ import {
 } from './browser-session.util';
 import {
   dashboardLoginApiKeyMatchesMaster,
+  describeDashboardEmailMismatch,
   evaluateDashboardEmailPassword,
   resolveDashboardLoginApiKeyCandidates,
 } from './dashboard-email-login';
@@ -118,8 +119,18 @@ export class BrowserSessionController {
       submittedPassword: body?.password,
     });
     if (!passwordCheck.ok) {
-      // Reason codes only — never log email, password, hash, or API key material.
-      this.logger.warn(`Dashboard email login rejected (${passwordCheck.reason})`);
+      // Reason codes + safe length/shape flags only — never log email, password, hash, or API keys.
+      if (passwordCheck.reason === 'email_mismatch') {
+        const mismatch = describeDashboardEmailMismatch(
+          process.env.DASHBOARD_LOGIN_EMAIL,
+          body?.email,
+        );
+        this.logger.warn(
+          `Dashboard email login rejected (email_mismatch; configuredPresent=${mismatch.configuredPresent}; submittedPresent=${mismatch.submittedPresent}; lengthsEqual=${mismatch.lengthsEqual}; bothHaveAt=${mismatch.bothHaveAt})`,
+        );
+      } else {
+        this.logger.warn(`Dashboard email login rejected (${passwordCheck.reason})`);
+      }
       throw new UnauthorizedException('Invalid email or password');
     }
 

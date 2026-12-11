@@ -18,12 +18,21 @@ export type MailSendResult = { sent: true } | { sent: false; reason: 'smtp_not_c
 export class MailService {
   private readonly logger = createLogger('MailService');
 
+  /** SMTP env keys that must be present (and non-empty after trim) for outbound mail. */
+  missingConfigKeys(): string[] {
+    const missing: string[] = [];
+    if (!process.env.SMTP_HOST?.trim()) missing.push('SMTP_HOST');
+    if (!process.env.SMTP_FROM_EMAIL?.trim()) missing.push('SMTP_FROM_EMAIL');
+    // Password is required only when a username is set (auth-capable SMTP).
+    if (process.env.SMTP_USER?.trim()) {
+      const pass = process.env.SMTP_PASSWORD;
+      if (pass == null || pass === '') missing.push('SMTP_PASSWORD');
+    }
+    return missing;
+  }
+
   isConfigured(): boolean {
-    return Boolean(
-      process.env.SMTP_HOST?.trim() &&
-        process.env.SMTP_FROM_EMAIL?.trim() &&
-        (process.env.SMTP_USER?.trim() ? process.env.SMTP_PASSWORD : true),
-    );
+    return this.missingConfigKeys().length === 0;
   }
 
   async sendMail(input: SendMailInput): Promise<MailSendResult> {

@@ -43,7 +43,8 @@ export class DashboardPasswordResetController {
     assertBrowserCsrfSafe(req, trustedProxies);
 
     if (!this.resetService.isMailConfigured()) {
-      // Same response for every email so missing SMTP cannot be used for account enumeration.
+      // Same public body for every email so missing SMTP cannot be used for account enumeration.
+      this.resetService.logMailUnavailable();
       throw new ServiceUnavailableException(
         'Password reset is temporarily unavailable. Contact your administrator.',
       );

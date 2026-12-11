@@ -44,6 +44,18 @@ export class DashboardPasswordResetService {
     return this.mailService.isConfigured();
   }
 
+  missingMailConfigKeys(): string[] {
+    return this.mailService.missingConfigKeys();
+  }
+
+  /** Operator-only: log missing SMTP key *names* (never values). */
+  logMailUnavailable(): void {
+    const missing = this.missingMailConfigKeys();
+    this.logger.warn(
+      `Password reset unavailable (smtp_not_configured; missing=${missing.join(',') || 'unknown'})`,
+    );
+  }
+
   async getEffectivePasswordHash(): Promise<string> {
     const email = this.getConfiguredEmail();
     let dbHash: string | null = null;
