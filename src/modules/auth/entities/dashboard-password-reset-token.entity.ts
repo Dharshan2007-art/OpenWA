@@ -1,4 +1,6 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, Index } from 'typeorm';
+import { DateTransformer } from '../../../common/transformers/date.transformer';
+import { dateColumnType } from '../../../common/utils/column-types';
 
 /**
  * Single-use dashboard password-reset tokens. Only the hash is stored.
@@ -21,9 +23,9 @@ export class DashboardPasswordResetToken {
   @CreateDateColumn()
   createdAt!: Date;
 
-  @Column({ type: 'datetime' })
+  @Column({ type: dateColumnType(), transformer: DateTransformer })
   expiresAt!: Date;
 
-  @Column({ type: 'datetime', nullable: true })
+  @Column({ type: dateColumnType(), nullable: true, transformer: DateTransformer })
   usedAt!: Date | null;
 }
