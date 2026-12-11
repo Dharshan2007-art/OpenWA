@@ -162,6 +162,49 @@
   margin-top: 0.5rem;
 }
 
+.login-container .success-message {
+  display: block;
+  color: var(--primary-text, #15803d);
+  font-size: 0.875rem;
+  margin-top: 0.5rem;
+}
+
+.login-container .login-heading {
+  margin: 0 0 0.5rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.login-container .login-subcopy {
+  margin: 0 0 1.25rem;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.login-container .login-forgot-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
+
+.login-container .login-forgot-link {
+  color: var(--primary-text, #15803d);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.login-container .login-forgot-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.login-container .login-back-row {
+  margin-top: 1.25rem;
+  text-align: center;
+}
+
 .login-container .connect-btn {
   width: 100%;
   padding: 0.875rem 1.5rem;

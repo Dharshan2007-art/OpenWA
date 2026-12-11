@@ -2,12 +2,15 @@ import { randomBytes } from 'node:crypto';
 import {
   dashboardLoginApiKeyMatchesMaster,
   evaluateDashboardEmailPassword,
+  evaluateDashboardPasswordPolicy,
   hashDashboardPassword,
+  hashDashboardPasswordResetToken,
   normalizeDashboardLoginEmail,
   parseDashboardPasswordHash,
   readDashboardLoginApiKey,
   readDashboardLoginPasswordHash,
   resolveDashboardLoginApiKeyCandidates,
+  resolveEffectiveDashboardPasswordHash,
   stripWrappingQuotes,
 } from './dashboard-email-login';
 
@@ -170,5 +173,20 @@ describe('dashboard-email-login', () => {
     expect(dashboardLoginApiKeyMatchesMaster(apiKey, apiKey)).toBe(true);
     expect(dashboardLoginApiKeyMatchesMaster(apiKey, 'other')).toBe(false);
     expect(dashboardLoginApiKeyMatchesMaster(apiKey, undefined)).toBeNull();
+  });
+
+  it('password policy and effective hash helpers', () => {
+    expect(evaluateDashboardPasswordPolicy('short')).toEqual({ ok: false, reason: 'password_too_short' });
+    expect(evaluateDashboardPasswordPolicy('long-enough', 'nope')).toEqual({
+      ok: false,
+      reason: 'password_mismatch_confirm',
+    });
+    expect(evaluateDashboardPasswordPolicy('long-enough', 'long-enough')).toEqual({
+      ok: true,
+      password: 'long-enough',
+    });
+    expect(resolveEffectiveDashboardPasswordHash(hash, null)).toBe(hash);
+    expect(resolveEffectiveDashboardPasswordHash(hash, `"${hash}"`)).toBe(hash);
+    expect(hashDashboardPasswordResetToken('abc', 'pepper')).toHaveLength(64);
   });
 });

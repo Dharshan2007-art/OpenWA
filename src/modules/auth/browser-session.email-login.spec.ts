@@ -63,12 +63,18 @@ describe('BrowserSessionController.createEmailSession', () => {
       }),
     } as unknown as ConfigService;
     const authService = { validateApiKey } as unknown as AuthService;
+    const passwordResetService = {
+      getEffectivePasswordHash: jest
+        .fn()
+        .mockImplementation(async () => process.env.DASHBOARD_LOGIN_PASSWORD_HASH ?? ''),
+    };
 
     controller = new BrowserSessionController(
       browserSessionService,
       engineFactory,
       configService,
       authService,
+      passwordResetService as never,
     );
     setHeader = jest.fn();
     res = { setHeader } as unknown as Response;

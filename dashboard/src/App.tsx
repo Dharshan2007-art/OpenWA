@@ -24,6 +24,8 @@ import {
 import './App.css';
 
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword').then(m => ({ default: m.ForgotPassword })));
+const ResetPassword = lazy(() => import('./pages/ResetPassword').then(m => ({ default: m.ResetPassword })));
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
 const Sessions = lazy(() => import('./pages/Sessions').then(m => ({ default: m.Sessions })));
 const Chats = lazy(() => import('./pages/Chats').then(m => ({ default: m.Chats })));
@@ -196,9 +198,15 @@ function AppContent() {
 
   if (!isAuthenticated) {
     return (
-      <Suspense fallback={loadingFallback}>
-        <Login onLogin={handleLogin} />
-      </Suspense>
+      <BrowserRouter>
+        <Suspense fallback={loadingFallback}>
+          <Routes>
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="*" element={<Login onLogin={handleLogin} />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
     );
   }
 

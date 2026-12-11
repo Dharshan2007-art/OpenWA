@@ -50,7 +50,9 @@ export function mainConnectionOptions(
     timeout: SQLITE_BUSY_TIMEOUT_MS,
     prepareDatabase: createSqlitePrepareDatabase(database, journalMode),
     entities: [
-      join(__dirname, '..', 'modules/auth/**/*.entity{.ts,.js}'),
+      // Explicit auth entities only — dashboard password-reset tables live on the data connection.
+      join(__dirname, '..', 'modules/auth/entities/api-key.entity{.ts,.js}'),
+      join(__dirname, '..', 'modules/auth/entities/browser-session.entity{.ts,.js}'),
       join(__dirname, '..', 'modules/audit/**/*.entity{.ts,.js}'),
     ],
     // Dedicated migrations dir for the main connection only (must NOT run the data-connection

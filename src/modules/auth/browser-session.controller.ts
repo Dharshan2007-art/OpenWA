@@ -33,6 +33,7 @@ import {
   evaluateDashboardEmailPassword,
   resolveDashboardLoginApiKeyCandidates,
 } from './dashboard-email-login';
+import { DashboardPasswordResetService } from './dashboard-password-reset.service';
 import { EngineFactory } from '../../engine/engine.factory';
 import { presentedApiKey } from '../../common/security/bearer-token';
 
@@ -46,6 +47,7 @@ export class BrowserSessionController {
     private readonly engineFactory: EngineFactory,
     private readonly configService: ConfigService,
     private readonly authService: AuthService,
+    private readonly passwordResetService: DashboardPasswordResetService,
   ) {}
 
   @Post('session')
@@ -106,9 +108,10 @@ export class BrowserSessionController {
       process.env.DASHBOARD_LOGIN_API_KEY,
       process.env.API_MASTER_KEY,
     );
+    const effectiveHash = await this.passwordResetService.getEffectivePasswordHash();
     const passwordCheck = evaluateDashboardEmailPassword({
       configuredEmail: process.env.DASHBOARD_LOGIN_EMAIL,
-      configuredHash: process.env.DASHBOARD_LOGIN_PASSWORD_HASH,
+      configuredHash: effectiveHash,
       // Any resolved candidate satisfies the "API key configured" gate; empty means neither env is set.
       configuredApiKey: apiKeyCandidates[0],
       submittedEmail: body?.email,

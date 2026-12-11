@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 /**
  * Dashboard email/password login is configured entirely from process env
@@ -22,7 +22,9 @@ export type DashboardEmailLoginRejectReason =
 
 const SALT_HEX_RE = /^[a-f0-9]{32}$/i;
 const DIGEST_HEX_RE = /^[a-f0-9]{128}$/i;
-const MAX_PASSWORD_LENGTH = 1024;
+export const MIN_DASHBOARD_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 1024;
+export const DASHBOARD_PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 
 /** Strip one layer of wrapping single/double quotes (common when pasting into host env UIs). */
 export function stripWrappingQuotes(value: string): string {
@@ -139,4 +141,45 @@ export function hashDashboardPassword(password: string, salt: Buffer = randomByt
   }
   const digest = scryptSync(password, salt, 64);
   return `${salt.toString('hex')}:${digest.toString('hex')}`;
+}
+
+export type DashboardPasswordPolicyReject =
+  | 'password_missing'
+  | 'password_too_short'
+  | 'password_too_long'
+  | 'password_mismatch_confirm';
+
+/** Enforce dashboard password policy for reset / future signup flows. */
+export function evaluateDashboardPasswordPolicy(
+  password: unknown,
+  confirmPassword?: unknown,
+): { ok: true; password: string } | { ok: false; reason: DashboardPasswordPolicyReject } {
+  if (typeof password !== 'string' || !password) return { ok: false, reason: 'password_missing' };
+  if (password.length < MIN_DASHBOARD_PASSWORD_LENGTH) return { ok: false, reason: 'password_too_short' };
+  if (password.length > MAX_PASSWORD_LENGTH) return { ok: false, reason: 'password_too_long' };
+  if (confirmPassword !== undefined && password !== confirmPassword) {
+    return { ok: false, reason: 'password_mismatch_confirm' };
+  }
+  return { ok: true, password };
+}
+
+/** Prefer a durable DB override hash when present; otherwise the env hash. */
+export function resolveEffectiveDashboardPasswordHash(
+  envHash: string | undefined,
+  dbHash: string | null | undefined,
+): string {
+  const fromDb = typeof dbHash === 'string' ? readDashboardLoginPasswordHash(dbHash) : '';
+  if (fromDb) return fromDb;
+  return readDashboardLoginPasswordHash(envHash);
+}
+
+export function createDashboardPasswordResetToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function hashDashboardPasswordResetToken(rawToken: string, pepper?: string): string {
+  // Same peppered SHA/HMAC construction as API keys / browser sessions.
+  return pepper
+    ? createHmac('sha256', pepper).update(rawToken).digest('hex')
+    : createHash('sha256').update(rawToken).digest('hex');
 }

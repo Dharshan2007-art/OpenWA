@@ -1,0 +1,29 @@
+import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, Index } from 'typeorm';
+
+/**
+ * Single-use dashboard password-reset tokens. Only the hash is stored.
+ * Associated email must match the configured DASHBOARD_LOGIN_EMAIL (normalized).
+ */
+@Entity('dashboard_password_reset_tokens')
+@Index('UQ_dashboard_password_reset_tokens_tokenHash', ['tokenHash'], { unique: true })
+@Index('IDX_dashboard_password_reset_tokens_email', ['emailNormalized'])
+@Index('IDX_dashboard_password_reset_tokens_expiresAt', ['expiresAt'])
+export class DashboardPasswordResetToken {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string;
+
+  @Column({ type: 'varchar', length: 64 })
+  tokenHash!: string;
+
+  @Column({ type: 'varchar', length: 320 })
+  emailNormalized!: string;
+
+  @CreateDateColumn()
+  createdAt!: Date;
+
+  @Column({ type: 'datetime' })
+  expiresAt!: Date;
+
+  @Column({ type: 'datetime', nullable: true })
+  usedAt!: Date | null;
+}

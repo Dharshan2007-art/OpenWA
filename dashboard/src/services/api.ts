@@ -958,6 +958,34 @@ export const authApi = {
       body: JSON.stringify({ email, password }),
     });
   },
+  requestPasswordReset: async (email: string) =>
+    fetch(`${API_BASE_URL}/auth/password-reset/request`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+      },
+      body: JSON.stringify({ email }),
+    }),
+  validatePasswordResetToken: async (token: string) =>
+    fetch(`${API_BASE_URL}/auth/password-reset/validate?token=${encodeURIComponent(token)}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+      },
+    }),
+  confirmPasswordReset: async (token: string, password: string, confirmPassword: string) =>
+    fetch(`${API_BASE_URL}/auth/password-reset/confirm`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+      },
+      body: JSON.stringify({ token, password, confirmPassword }),
+    }),
   getSession: () =>
     fetch(`${API_BASE_URL}/auth/session`, {
       method: 'GET',
