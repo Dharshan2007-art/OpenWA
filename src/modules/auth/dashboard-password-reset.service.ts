@@ -60,10 +60,35 @@ export class DashboardPasswordResetService {
     const email = this.getConfiguredEmail();
     let dbHash: string | null = null;
     if (email) {
-      const row = await this.credentialRepo.findOne({ where: { emailNormalized: email } });
+      const row = await this.resolveCredentialForAuthorizedEmail(email);
       dbHash = row?.passwordHash ?? null;
     }
     return resolveEffectiveDashboardPasswordHash(process.env.DASHBOARD_LOGIN_PASSWORD_HASH, dbHash);
+  }
+
+  /**
+   * Dashboard login is single-operator: one authorized env email at a time.
+   * After `DASHBOARD_LOGIN_EMAIL` changes, a password-reset override stored under the previous
+   * email must follow the new authorized address; otherwise login falls back to a stale env hash.
+   * Only rebinds when exactly one credential row exists (ambiguous multi-row DBs stay untouched).
+   */
+  private async resolveCredentialForAuthorizedEmail(
+    email: string,
+  ): Promise<DashboardLoginCredential | null> {
+    const existing = await this.credentialRepo.findOne({ where: { emailNormalized: email } });
+    if (existing) return existing;
+
+    const rows = await this.credentialRepo.find({ take: 2 });
+    if (rows.length !== 1) return null;
+
+    const orphan = rows[0];
+    if (orphan.emailNormalized === email) return orphan;
+
+    orphan.emailNormalized = email;
+    const saved = await this.credentialRepo.save(orphan);
+    // Never log email local-parts/domains — only that a rebind occurred.
+    this.logger.warn('Rebound dashboard login credential to current authorized email');
+    return saved;
   }
 
   /**
@@ -161,9 +186,7 @@ export class DashboardPasswordResetService {
     }
 
     const passwordHash = hashDashboardPassword(policy.password);
-    let credential = await this.credentialRepo.findOne({
-      where: { emailNormalized: configuredEmail },
-    });
+    let credential = await this.resolveCredentialForAuthorizedEmail(configuredEmail);
     if (!credential) {
       credential = this.credentialRepo.create({
         emailNormalized: configuredEmail,
@@ -218,7 +241,7 @@ export class DashboardPasswordResetService {
   async hasCredentialOverride(): Promise<boolean> {
     const email = this.getConfiguredEmail();
     if (!email) return false;
-    const row = await this.credentialRepo.findOne({ where: { emailNormalized: email } });
+    const row = await this.resolveCredentialForAuthorizedEmail(email);
     return Boolean(row && readDashboardLoginPasswordHash(row.passwordHash));
   }
 

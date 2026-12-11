@@ -1,4 +1,4 @@
-﻿import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 /**
  * Dashboard email/password login is configured entirely from process env

@@ -73,6 +73,23 @@ test('login UI is email-only: no API key toggle or API key field', () => {
   assert.equal(screen.queryByLabelText(/API Key/i), null);
 });
 
+test('email/password sign-in lowercases and trims email before posting', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const logins: unknown[] = [];
+  renderLogin(session => logins.push(session));
+
+  // Keep a type=email-valid value; assert client normalization matches backend.
+  fireEvent.change(screen.getByLabelText('Email'), {
+    target: { value: 'Admin@AJ-Academy.Example' },
+  });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'correct-password' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Login' }));
+
+  await waitFor(() => assert.equal(logins.length, 1));
+  assert.equal(sentUrl, '/api/auth/session/email');
+  assert.ok(sentBody && sentBody.includes('"email":"admin@aj-academy.example"'));
+});
+
 test('email/password sign-in posts to /auth/session/email with credentials include', async () => {
   const { screen, fireEvent, waitFor } = rtl;
   const logins: unknown[] = [];

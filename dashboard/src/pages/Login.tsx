@@ -5,6 +5,7 @@ import { Eye, EyeOff, Languages } from 'lucide-react';
 import { CustomSelect } from '../components/CustomSelect';
 import { languageOptions, resolveSupportedLanguage, type SupportedLanguage } from '../i18n';
 import { authApi } from '../services/api';
+import { normalizeDashboardLoginEmail } from '../utils/dashboardLoginEmail';
 import './Login.css';
 
 export interface LoginSessionResult {
@@ -34,7 +35,7 @@ export function Login({ onLogin }: LoginProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const normalizedEmail = email.trim();
+    const normalizedEmail = normalizeDashboardLoginEmail(email);
     if (!normalizedEmail || !password) {
       setError('Enter your email and password.');
       return;

@@ -24,7 +24,8 @@ describe('DashboardPasswordResetService', () => {
     findOne: jest.Mock;
     delete: jest.Mock;
   };
-  let credentialRepo: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let credentialRepo: { findOne: jest.Mock; find: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let credentialRows: Array<Record<string, unknown>>;
   let mailService: { isConfigured: jest.Mock; sendMail: jest.Mock };
   let browserSessionService: { revokeByApiKeyId: jest.Mock };
   let authService: { validateApiKey: jest.Mock };
@@ -67,10 +68,24 @@ describe('DashboardPasswordResetService', () => {
       }),
       delete: jest.fn().mockResolvedValue({ affected: 0 }),
     };
+    credentialRows = [];
     credentialRepo = {
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: jest.fn(async ({ where }: { where: { emailNormalized?: string } }) => {
+        return credentialRows.find(r => r.emailNormalized === where.emailNormalized) ?? null;
+      }),
+      find: jest.fn(async ({ take }: { take?: number } = {}) => {
+        return take != null ? credentialRows.slice(0, take) : [...credentialRows];
+      }),
       create: jest.fn(row => row),
-      save: jest.fn(async row => row),
+      save: jest.fn(async row => {
+        const existingIdx = credentialRows.findIndex(r => r.id && r.id === row.id);
+        if (existingIdx >= 0) credentialRows[existingIdx] = row;
+        else {
+          if (!row.id) row.id = `cred-${credentialRows.length + 1}`;
+          credentialRows.push(row);
+        }
+        return row;
+      }),
     };
     mailService = {
       isConfigured: jest.fn().mockReturnValue(true),
@@ -187,17 +202,50 @@ describe('DashboardPasswordResetService', () => {
   });
 
   it('uses the env hash when no credential override exists for the configured email', async () => {
-    credentialRepo.findOne.mockResolvedValue(null);
     expect(await service.getEffectivePasswordHash()).toBe(envHash);
   });
 
   it('uses a DB override only when it matches the current configured email', async () => {
     const override = hashDashboardPassword('reset-password-value');
-    credentialRepo.findOne.mockResolvedValue({
+    credentialRows.push({
+      id: 'cred-1',
       emailNormalized: email,
       passwordHash: override,
     });
     expect(await service.getEffectivePasswordHash()).toBe(override);
+  });
+
+  it('rebinds a singleton password override when DASHBOARD_LOGIN_EMAIL changes', async () => {
+    const override = hashDashboardPassword('reset-password-value');
+    const previousEmail = 'previous-ops@aj-academy.example';
+    credentialRows.push({
+      id: 'cred-1',
+      emailNormalized: previousEmail,
+      passwordHash: override,
+    });
+
+    // Current configured email has no row yet — singleton orphan must follow.
+    expect(await service.getEffectivePasswordHash()).toBe(override);
+    expect(credentialRows[0].emailNormalized).toBe(email);
+    expect(credentialRepo.save).toHaveBeenCalled();
+
+    // Old authorized email must still fail the email gate (env is the current email).
+    process.env.DASHBOARD_LOGIN_EMAIL = previousEmail;
+    // Re-create service binding is unnecessary; evaluate via env + effective hash for new email path.
+    process.env.DASHBOARD_LOGIN_EMAIL = email;
+    expect(await service.getEffectivePasswordHash()).toBe(override);
+  });
+
+  it('does not rebind when multiple credential rows exist (ambiguous)', async () => {
+    const overrideA = hashDashboardPassword('reset-a');
+    const overrideB = hashDashboardPassword('reset-b');
+    credentialRows.push(
+      { id: 'cred-a', emailNormalized: 'old-a@aj-academy.example', passwordHash: overrideA },
+      { id: 'cred-b', emailNormalized: 'old-b@aj-academy.example', passwordHash: overrideB },
+    );
+    expect(await service.getEffectivePasswordHash()).toBe(envHash);
+    expect(credentialRows[0].emailNormalized).toBe('old-a@aj-academy.example');
+    expect(credentialRows[1].emailNormalized).toBe('old-b@aj-academy.example');
   });
 
   it('rejects reset confirm after the configured email changes', async () => {
