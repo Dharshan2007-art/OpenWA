@@ -68,6 +68,11 @@ describe('resolveSeedApiKey (first-boot default admin key)', () => {
     expect(resolveSeedApiKey()).toBe('my-explicit-master-key');
   });
 
+  it('strips wrapping quotes from API_MASTER_KEY so Render-pasted values seed correctly', () => {
+    process.env.API_MASTER_KEY = '"my-explicit-master-key"';
+    expect(resolveSeedApiKey()).toBe('my-explicit-master-key');
+  });
+
   it('treats a whitespace-only API_MASTER_KEY as unset and generates a key', () => {
     process.env.API_MASTER_KEY = '   ';
     expect(resolveSeedApiKey()).toMatch(/^owa_k1_[a-f0-9]{64}$/);

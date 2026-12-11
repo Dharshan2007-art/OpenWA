@@ -20,6 +20,7 @@ describe('BrowserSessionController.createEmailSession', () => {
     email: process.env.DASHBOARD_LOGIN_EMAIL,
     hash: process.env.DASHBOARD_LOGIN_PASSWORD_HASH,
     apiKey: process.env.DASHBOARD_LOGIN_API_KEY,
+    masterKey: process.env.API_MASTER_KEY,
     baseUrl: process.env.BASE_URL,
     secure: process.env.DASHBOARD_SESSION_COOKIE_SECURE,
   };
@@ -34,6 +35,7 @@ describe('BrowserSessionController.createEmailSession', () => {
     process.env.DASHBOARD_LOGIN_EMAIL = email;
     process.env.DASHBOARD_LOGIN_PASSWORD_HASH = hash;
     process.env.DASHBOARD_LOGIN_API_KEY = adminKey;
+    delete process.env.API_MASTER_KEY;
     process.env.BASE_URL = 'https://aj-academy-whatsapp-cloud.onrender.com';
     delete process.env.DASHBOARD_SESSION_COOKIE_SECURE;
 
@@ -79,6 +81,8 @@ describe('BrowserSessionController.createEmailSession', () => {
     else process.env.DASHBOARD_LOGIN_PASSWORD_HASH = saved.hash;
     if (saved.apiKey === undefined) delete process.env.DASHBOARD_LOGIN_API_KEY;
     else process.env.DASHBOARD_LOGIN_API_KEY = saved.apiKey;
+    if (saved.masterKey === undefined) delete process.env.API_MASTER_KEY;
+    else process.env.API_MASTER_KEY = saved.masterKey;
     if (saved.baseUrl === undefined) delete process.env.BASE_URL;
     else process.env.BASE_URL = saved.baseUrl;
     if (saved.secure === undefined) delete process.env.DASHBOARD_SESSION_COOKIE_SECURE;
@@ -161,6 +165,28 @@ describe('BrowserSessionController.createEmailSession', () => {
     await expect(
       controller.createEmailSession({ email, password }, req({ email, password }), res),
     ).rejects.toThrow(/Dashboard login is not configured correctly/);
+  });
+
+  it('falls back to API_MASTER_KEY when DASHBOARD_LOGIN_API_KEY does not resolve', async () => {
+    const masterKey = 'owa_k1_master_fallback_unit_test_key_abcdef012345';
+    process.env.API_MASTER_KEY = masterKey;
+    validateApiKey
+      .mockRejectedValueOnce(new UnresolvedApiKeyException('Invalid API key'))
+      .mockResolvedValueOnce({
+        id: 'key-master',
+        role: ApiKeyRole.ADMIN,
+        allowedSessions: [],
+      });
+
+    const result = await controller.createEmailSession({ email, password }, req({ email, password }), res);
+    expect(result.apiKeyId).toBe('key-master');
+    expect(validateApiKey).toHaveBeenNthCalledWith(1, adminKey, expect.anything(), undefined, {
+      recordUsage: false,
+    });
+    expect(validateApiKey).toHaveBeenNthCalledWith(2, masterKey, expect.anything(), undefined, {
+      recordUsage: false,
+    });
+    expect(createSession).toHaveBeenCalled();
   });
 
   it('rejects a non-ADMIN API key after password success', async () => {

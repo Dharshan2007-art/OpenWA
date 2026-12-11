@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import {
+  dashboardLoginApiKeyMatchesMaster,
   evaluateDashboardEmailPassword,
   hashDashboardPassword,
   normalizeDashboardLoginEmail,
   parseDashboardPasswordHash,
   readDashboardLoginApiKey,
   readDashboardLoginPasswordHash,
+  resolveDashboardLoginApiKeyCandidates,
   stripWrappingQuotes,
 } from './dashboard-email-login';
 
@@ -158,5 +160,15 @@ describe('dashboard-email-login', () => {
   it('read helpers never return wrapping quotes', () => {
     expect(readDashboardLoginPasswordHash(`"${hash}"`)).toBe(hash);
     expect(readDashboardLoginApiKey(`'${apiKey}'`)).toBe(apiKey);
+  });
+
+  it('resolveDashboardLoginApiKeyCandidates prefers login key then distinct master key', () => {
+    expect(resolveDashboardLoginApiKeyCandidates(apiKey, 'other-master')).toEqual([apiKey, 'other-master']);
+    expect(resolveDashboardLoginApiKeyCandidates(`"${apiKey}"`, `'${apiKey}'`)).toEqual([apiKey]);
+    expect(resolveDashboardLoginApiKeyCandidates(undefined, apiKey)).toEqual([apiKey]);
+    expect(resolveDashboardLoginApiKeyCandidates(undefined, undefined)).toEqual([]);
+    expect(dashboardLoginApiKeyMatchesMaster(apiKey, apiKey)).toBe(true);
+    expect(dashboardLoginApiKeyMatchesMaster(apiKey, 'other')).toBe(false);
+    expect(dashboardLoginApiKeyMatchesMaster(apiKey, undefined)).toBeNull();
   });
 });

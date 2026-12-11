@@ -52,6 +52,35 @@ export function readDashboardLoginApiKey(raw: string | undefined): string {
   return stripWrappingQuotes(raw);
 }
 
+/**
+ * Resolve the raw ADMIN API key used after a successful email/password check.
+ * Prefer `DASHBOARD_LOGIN_API_KEY`; fall back to `API_MASTER_KEY` (the stable secret used by
+ * first-boot seeding). Both are quote-stripped. Returns unique candidates in preference order
+ * so a mismatched login-key env can still authenticate against a master-seeded admin row.
+ */
+export function resolveDashboardLoginApiKeyCandidates(
+  dashboardLoginApiKey: string | undefined,
+  apiMasterKey: string | undefined,
+): string[] {
+  const preferred = readDashboardLoginApiKey(dashboardLoginApiKey);
+  const master = readDashboardLoginApiKey(apiMasterKey);
+  const out: string[] = [];
+  if (preferred) out.push(preferred);
+  if (master && master !== preferred) out.push(master);
+  return out;
+}
+
+/** True when both env values are set and equal after normalization; false when both set and differ; null if either unset. */
+export function dashboardLoginApiKeyMatchesMaster(
+  dashboardLoginApiKey: string | undefined,
+  apiMasterKey: string | undefined,
+): boolean | null {
+  const preferred = readDashboardLoginApiKey(dashboardLoginApiKey);
+  const master = readDashboardLoginApiKey(apiMasterKey);
+  if (!preferred || !master) return null;
+  return preferred === master;
+}
+
 export function parseDashboardPasswordHash(
   hash: string,
 ): { ok: true; saltHex: string; digestHex: string } | { ok: false } {

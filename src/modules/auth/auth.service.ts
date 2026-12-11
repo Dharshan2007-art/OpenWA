@@ -26,6 +26,7 @@ import { apiKeyAuthorizationFingerprint, normalizeScopeList } from './api-key-au
 import { normalizeChatAllowList } from '../../common/security/chat-scope';
 import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gateway';
 import { BrowserSessionService } from './browser-session.service';
+import { stripWrappingQuotes } from './dashboard-email-login';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
 
 /**
@@ -47,7 +48,9 @@ export class UnresolvedApiKeyException extends UnauthorizedException {
  * never authenticate. A whitespace-only value counts as unset.
  */
 function configuredMasterKey(): string | undefined {
-  return process.env.API_MASTER_KEY?.trim() || undefined;
+  // Same quote-stripping as dashboard email login so a Render-pasted `"key"` seeds and authenticates.
+  const normalized = stripWrappingQuotes(process.env.API_MASTER_KEY ?? '');
+  return normalized || undefined;
 }
 
 /**

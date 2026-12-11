@@ -4,6 +4,7 @@
   Delete,
   Get,
   HttpCode,
+  HttpException,
   HttpStatus,
   Logger,
   Post,
@@ -16,7 +17,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { CurrentApiKey, HeaderAuthOnly, Public } from './decorators/auth.decorators';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
-import { AuthService } from './auth.service';
+import { AuthService, UnresolvedApiKeyException } from './auth.service';
 import { resolveClientIp } from '../../common/utils/ip';
 import { BrowserSessionLogoutResponseDto, BrowserSessionResponseDto } from './dto';
 import { BrowserSessionService } from './browser-session.service';
@@ -27,7 +28,11 @@ import {
   formatSessionSetCookie,
   isSecureCookieRequest,
 } from './browser-session.util';
-import { evaluateDashboardEmailPassword, readDashboardLoginApiKey } from './dashboard-email-login';
+import {
+  dashboardLoginApiKeyMatchesMaster,
+  evaluateDashboardEmailPassword,
+  resolveDashboardLoginApiKeyCandidates,
+} from './dashboard-email-login';
 import { EngineFactory } from '../../engine/engine.factory';
 import { presentedApiKey } from '../../common/security/bearer-token';
 
@@ -97,10 +102,15 @@ export class BrowserSessionController {
     // Public routes bypass ApiKeyGuard, so enforce browser CSRF checks here.
     assertBrowserCsrfSafe(req, trustedProxies);
 
+    const apiKeyCandidates = resolveDashboardLoginApiKeyCandidates(
+      process.env.DASHBOARD_LOGIN_API_KEY,
+      process.env.API_MASTER_KEY,
+    );
     const passwordCheck = evaluateDashboardEmailPassword({
       configuredEmail: process.env.DASHBOARD_LOGIN_EMAIL,
       configuredHash: process.env.DASHBOARD_LOGIN_PASSWORD_HASH,
-      configuredApiKey: process.env.DASHBOARD_LOGIN_API_KEY,
+      // Any resolved candidate satisfies the "API key configured" gate; empty means neither env is set.
+      configuredApiKey: apiKeyCandidates[0],
       submittedEmail: body?.email,
       submittedPassword: body?.password,
     });
@@ -110,16 +120,43 @@ export class BrowserSessionController {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    const configuredApiKey = readDashboardLoginApiKey(process.env.DASHBOARD_LOGIN_API_KEY);
     const clientIp = resolveClientIp(req, trustedProxies);
-    let apiKey: ApiKey;
+    let apiKey: ApiKey | undefined;
+    let lastKeyFailure: string = 'api_key_invalid';
 
-    try {
-      apiKey = await this.authService.validateApiKey(configuredApiKey, clientIp, undefined, {
-        recordUsage: false,
-      });
-    } catch {
-      this.logger.warn('Dashboard email login rejected (api_key_invalid)');
+    for (let i = 0; i < apiKeyCandidates.length; i++) {
+      const candidate = apiKeyCandidates[i];
+      try {
+        apiKey = await this.authService.validateApiKey(candidate, clientIp, undefined, {
+          recordUsage: false,
+        });
+        if (i > 0) {
+          // Safe ops signal: login key missed the DB; master key worked (common Free-tier seed mismatch).
+          this.logger.warn(
+            'Dashboard email login authenticated via API_MASTER_KEY after DASHBOARD_LOGIN_API_KEY miss',
+          );
+        }
+        break;
+      } catch (err) {
+        const failureKind = describeDashboardApiKeyFailure(err);
+        lastKeyFailure = failureKind;
+        // Only try the next candidate when this one simply did not resolve to a stored key.
+        if (!(err instanceof UnresolvedApiKeyException)) {
+          this.logger.warn(`Dashboard email login rejected (${failureKind})`);
+          throw new UnauthorizedException('Dashboard login is not configured correctly');
+        }
+      }
+    }
+
+    if (!apiKey) {
+      const keysMatch = dashboardLoginApiKeyMatchesMaster(
+        process.env.DASHBOARD_LOGIN_API_KEY,
+        process.env.API_MASTER_KEY,
+      );
+      // Booleans only — never log key material, lengths of secrets, or hashes.
+      this.logger.warn(
+        `Dashboard email login rejected (${lastKeyFailure}; login_master_equal=${keysMatch})`,
+      );
       throw new UnauthorizedException('Dashboard login is not configured correctly');
     }
 
@@ -193,4 +230,16 @@ export class BrowserSessionController {
     res.setHeader('Cache-Control', 'no-store');
     return { ok: true };
   }
+}
+
+/** Map validateApiKey failures to stable reason codes — never include exception messages (may echo key material). */
+function describeDashboardApiKeyFailure(err: unknown): string {
+  if (err instanceof UnresolvedApiKeyException) return 'api_key_invalid';
+  if (err instanceof HttpException) {
+    const status = err.getStatus();
+    if (status === HttpStatus.UNAUTHORIZED) return 'api_key_unauthorized';
+    if (status === HttpStatus.FORBIDDEN) return 'api_key_forbidden';
+    return `api_key_http_${status}`;
+  }
+  return 'api_key_unexpected';
 }
