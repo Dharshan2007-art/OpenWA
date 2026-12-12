@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   Entity,
   Index,
-  PrimaryGeneratedColumn,
+  PrimaryColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
@@ -14,8 +16,13 @@ export type GeminiHandoverState = 'bot' | 'human' | 'paused';
 @Entity('gemini_ai_handovers')
 @Index('UQ_gemini_ai_handovers_conn_customer', ['connectionKey', 'customerKey'], { unique: true })
 export class GeminiAiHandover {
-  @PrimaryGeneratedColumn('uuid')
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 200 })
   connectionKey!: string;

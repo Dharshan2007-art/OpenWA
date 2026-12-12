@@ -1,4 +1,12 @@
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import {
+  BeforeInsert,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryColumn,
+} from 'typeorm';
 
 export type GeminiConversationRole = 'user' | 'model' | 'system';
 
@@ -6,8 +14,13 @@ export type GeminiConversationRole = 'user' | 'model' | 'system';
 @Index('IDX_gemini_ai_conv_lookup', ['connectionKey', 'customerKey', 'createdAt'])
 @Index('IDX_gemini_ai_conv_wa_message', ['connectionKey', 'waMessageId'], { unique: true })
 export class GeminiAiConversationMessage {
-  @PrimaryGeneratedColumn('uuid')
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 200 })
   connectionKey!: string;

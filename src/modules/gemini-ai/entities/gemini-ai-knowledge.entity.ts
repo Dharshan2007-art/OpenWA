@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   Entity,
   Index,
-  PrimaryGeneratedColumn,
+  PrimaryColumn,
   UpdateDateColumn,
 } from 'typeorm';
 
@@ -22,8 +24,13 @@ export type GeminiKnowledgeKind =
 @Index('IDX_gemini_ai_knowledge_connection', ['connectionKey'])
 @Index('IDX_gemini_ai_knowledge_kind', ['connectionKey', 'kind'])
 export class GeminiAiKnowledge {
-  @PrimaryGeneratedColumn('uuid')
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 200 })
   connectionKey!: string;

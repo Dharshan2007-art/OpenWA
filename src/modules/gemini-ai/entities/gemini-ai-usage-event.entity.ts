@@ -1,4 +1,12 @@
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import {
+  BeforeInsert,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryColumn,
+} from 'typeorm';
 
 export type GeminiUsageKind =
   | 'success'
@@ -16,8 +24,13 @@ export type GeminiUsageKind =
 @Index('IDX_gemini_ai_usage_connection_created', ['connectionKey', 'createdAt'])
 @Index('IDX_gemini_ai_usage_kind', ['kind', 'createdAt'])
 export class GeminiAiUsageEvent {
-  @PrimaryGeneratedColumn('uuid')
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 200 })
   connectionKey!: string;

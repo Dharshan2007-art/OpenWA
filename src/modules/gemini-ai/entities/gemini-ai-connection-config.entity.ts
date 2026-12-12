@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   Entity,
   Index,
-  PrimaryGeneratedColumn,
+  PrimaryColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { jsonColumnType } from '../../../common/utils/column-types';
@@ -31,8 +33,14 @@ export type GeminiBusinessHours = {
 @Entity('gemini_ai_connection_configs')
 @Index('UQ_gemini_ai_connection_configs_key', ['connectionKey'], { unique: true })
 export class GeminiAiConnectionConfig {
-  @PrimaryGeneratedColumn('uuid')
+  /** App-generated: PG migrations use varchar PK without DB uuid default (TypeORM 1.x). */
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 200 })
   connectionKey!: string;
