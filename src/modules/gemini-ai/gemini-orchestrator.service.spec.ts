@@ -1,29 +1,69 @@
-import { GeminiOrchestratorService } from './gemini-orchestrator.service';
+import {
+  DASHBOARD_TEST_CUSTOMER_KEY,
+  GeminiOrchestratorService,
+  normalizeDashboardTestCustomerKey,
+} from './gemini-orchestrator.service';
 import { GeminiClientService } from './gemini-client.service';
 import { InboundReplyCoordinator } from '../automation/inbound-reply-coordinator.service';
+
+function matchesWhere(row: Record<string, unknown>, where?: Record<string, unknown>): boolean {
+  if (!where) return true;
+  return Object.entries(where).every(([k, v]) => {
+    if (v && typeof v === 'object' && '_type' in (v as object)) {
+      // TypeORM FindOperator (e.g. MoreThan) — treat as match in unit mocks.
+      return true;
+    }
+    return row[k] === v;
+  });
+}
 
 function repoMock<T extends object>(seed: T[] = []) {
   const rows = [...seed];
   return {
     rows,
     findOne: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
-      return (
-        rows.find(r => Object.entries(where).every(([k, v]) => (r as Record<string, unknown>)[k] === v)) ?? null
-      );
+      return rows.find(r => matchesWhere(r as Record<string, unknown>, where)) ?? null;
     }),
-    find: jest.fn(async () => rows.slice()),
-    count: jest.fn(async ({ where }: { where?: Record<string, unknown> } = {}) =>
-      rows.filter(r => {
-        if (!where) return true;
-        return Object.entries(where).every(([k, v]) => (r as Record<string, unknown>)[k] === v);
-      }).length,
+    find: jest.fn(
+      async ({
+        where,
+        take,
+        order,
+      }: {
+        where?: Record<string, unknown>;
+        take?: number;
+        order?: Record<string, 'ASC' | 'DESC'>;
+      } = {}) => {
+        let out = rows.filter(r => matchesWhere(r as Record<string, unknown>, where));
+        if (order?.createdAt === 'DESC') {
+          out = [...out].reverse();
+        }
+        if (typeof take === 'number') out = out.slice(0, take);
+        return out;
+      },
     ),
-    create: jest.fn((row: T) => row),
+    count: jest.fn(async ({ where }: { where?: Record<string, unknown> } = {}) =>
+      rows.filter(r => matchesWhere(r as Record<string, unknown>, where)).length,
+    ),
+    create: jest.fn((row: T) => ({ ...row, id: (row as { id?: string }).id ?? `id-${rows.length + 1}` })),
     save: jest.fn(async (row: T) => {
-      rows.push(row);
-      return row;
+      const withMeta = {
+        ...(row as object),
+        createdAt: (row as { createdAt?: Date }).createdAt ?? new Date(),
+      } as T;
+      rows.push(withMeta);
+      return withMeta;
     }),
-    delete: jest.fn(async () => ({ affected: 0 })),
+    delete: jest.fn(async ({ connectionKey, customerKey }: { connectionKey?: string; customerKey?: string }) => {
+      const before = rows.length;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const r = rows[i] as Record<string, unknown>;
+        if (connectionKey && r.connectionKey !== connectionKey) continue;
+        if (customerKey && r.customerKey !== customerKey) continue;
+        if (connectionKey || customerKey) rows.splice(i, 1);
+      }
+      return { affected: before - rows.length };
+    }),
   };
 }
 
@@ -225,5 +265,163 @@ describe('GeminiOrchestratorService', () => {
       expect.objectContaining({ handled: true, replyText: 'Welcome to AJ Academy', reason: 'welcome' }),
     );
     expect(called).toBe(false);
+  });
+
+  it('records usage events with model and char counts on successful inbound', async () => {
+    const { service, usage } = build();
+    await service.handleInbound({
+      connectionKey: 'session:s1',
+      customerKey: 'c@c.us',
+      waMessageId: 'wamid.usage',
+      text: 'hello courses',
+    });
+    expect(usage.rows.length).toBeGreaterThanOrEqual(1);
+    const event = usage.rows[usage.rows.length - 1] as {
+      kind: string;
+      customerKey: string;
+      connectionKey: string;
+      promptChars: number;
+      outputChars: number;
+    };
+    expect(event).toEqual(
+      expect.objectContaining({
+        kind: 'success',
+        customerKey: 'c@c.us',
+        connectionKey: 'session:s1',
+      }),
+    );
+    expect(event.promptChars).toBeGreaterThan(0);
+    expect(event.outputChars).toBeGreaterThan(0);
+  });
+
+  it('skips AI when paused and isolates other customers', async () => {
+    const { service, handovers, usage } = build();
+    await service.setHandover('session:s1', 'paused@c.us', 'paused', 'operator');
+    const blocked = await service.handleInbound({
+      connectionKey: 'session:s1',
+      customerKey: 'paused@c.us',
+      waMessageId: 'wamid.paused',
+      text: 'should not reply',
+    });
+    expect(blocked).toEqual(expect.objectContaining({ handled: false, reason: 'handover' }));
+    expect(usage.rows.some((r: { kind: string }) => r.kind === 'handover_skip')).toBe(true);
+
+    const other = await service.handleInbound({
+      connectionKey: 'session:s1',
+      customerKey: 'other@c.us',
+      waMessageId: 'wamid.other',
+      text: 'still works',
+    });
+    expect(other.handled).toBe(true);
+    expect(handovers.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ customerKey: 'paused@c.us', state: 'paused' }),
+      ]),
+    );
+  });
+
+  it('dashboard testPrompt persists usage + turns and respects handover', async () => {
+    const { service, usage, conversations, handovers } = build();
+    // Connection may stay disabled for real inbound; dashboard dry-run still works via env.
+    const first = await service.testPrompt('session:s1', 'What courses?', {
+      customerKey: DASHBOARD_TEST_CUSTOMER_KEY,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.customerKey).toBe(DASHBOARD_TEST_CUSTOMER_KEY);
+    expect(usage.rows.some((r: { kind: string }) => r.kind === 'success')).toBe(true);
+    const turns = conversations.rows.filter(
+      (r: { customerKey: string }) => r.customerKey === DASHBOARD_TEST_CUSTOMER_KEY,
+    );
+    expect(turns.some((r: { role: string }) => r.role === 'user')).toBe(true);
+    expect(turns.some((r: { role: string }) => r.role === 'model')).toBe(true);
+
+    handovers.rows.push({
+      connectionKey: 'session:s1',
+      customerKey: DASHBOARD_TEST_CUSTOMER_KEY,
+      state: 'human',
+    });
+    const blocked = await service.testPrompt('session:s1', 'again', {
+      customerKey: DASHBOARD_TEST_CUSTOMER_KEY,
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.reason).toBe('handover');
+    expect(usage.rows.some((r: { kind: string }) => r.kind === 'handover_skip')).toBe(true);
+  });
+
+  it('usageDetails filters last 24h and returns recent events without secrets', async () => {
+    const { service, usage } = build();
+    await service.handleInbound({
+      connectionKey: 'session:s1',
+      customerKey: 'c@c.us',
+      waMessageId: 'wamid.u2',
+      text: 'stats please',
+    });
+    const details = await service.usageDetails('session:s1', 24);
+    expect(details.sinceHours).toBe(24);
+    expect(details.summary.success).toBeGreaterThanOrEqual(1);
+    expect(details.recent[0]).toEqual(
+      expect.objectContaining({
+        kind: 'success',
+        customerKey: 'c@c.us',
+        connectionKey: 'session:s1',
+      }),
+    );
+    expect(JSON.stringify(details)).not.toMatch(/GEMINI_API_KEY|test-key|AIza/);
+    expect(usage.rows.length).toBeGreaterThan(0);
+  });
+
+  it('normalizes dashboard test customer keys away from real wa ids', () => {
+    expect(normalizeDashboardTestCustomerKey()).toBe(DASHBOARD_TEST_CUSTOMER_KEY);
+    expect(normalizeDashboardTestCustomerKey('test:alice')).toBe('test:alice');
+    expect(normalizeDashboardTestCustomerKey('919999999999')).toBe('test:919999999999');
+  });
+
+  it('resumes AI after handover returns to bot', async () => {
+    const { service } = build();
+    await service.setHandover('session:s1', 'c@c.us', 'human');
+    expect(
+      await service.handleInbound({
+        connectionKey: 'session:s1',
+        customerKey: 'c@c.us',
+        waMessageId: 'wamid.h2',
+        text: 'blocked',
+      }),
+    ).toEqual(expect.objectContaining({ reason: 'handover' }));
+
+    await service.setHandover('session:s1', 'c@c.us', 'bot');
+    const resumed = await service.handleInbound({
+      connectionKey: 'session:s1',
+      customerKey: 'c@c.us',
+      waMessageId: 'wamid.h3',
+      text: 'ok now',
+    });
+    expect(resumed.handled).toBe(true);
+  });
+
+  it('limits conversation memory fed into Gemini for dashboard tests', async () => {
+    const { service, conversations, client } = build();
+    for (let i = 0; i < 20; i++) {
+      conversations.rows.push({
+        connectionKey: 'session:s1',
+        customerKey: DASHBOARD_TEST_CUSTOMER_KEY,
+        role: i % 2 === 0 ? 'user' : 'model',
+        content: `turn-${i}`,
+        createdAt: new Date(Date.now() + i),
+      });
+    }
+    let seenContents = 0;
+    client.generate = async args => {
+      seenContents = args.contents.length;
+      return {
+        ok: true,
+        text: 'bounded',
+        model: 'gemini-3.8-flash',
+        latencyMs: 1,
+      };
+    };
+    await service.testPrompt('session:s1', 'newest', { customerKey: DASHBOARD_TEST_CUSTOMER_KEY });
+    // memoryLimit 12 history + current user message = at most 13
+    expect(seenContents).toBeLessThanOrEqual(13);
+    expect(seenContents).toBeGreaterThan(1);
   });
 });

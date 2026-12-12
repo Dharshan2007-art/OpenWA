@@ -18,5 +18,15 @@ test('geminiAiApi client exposes admin surfaces without a key getter', () => {
   assert.match(src, /listKnowledge:/);
   assert.match(src, /setHandover:/);
   assert.match(src, /test:/);
+  assert.match(src, /GeminiAiUsageResponse/);
   assert.doesNotMatch(src, /getApiKey|revealKey|GEMINI_API_KEY/);
+});
+
+test('GeminiAi page refreshes usage and conversations after dashboard test', () => {
+  const src = readFileSync(new URL('./GeminiAi.tsx', import.meta.url), 'utf8');
+  assert.match(src, /gemini-dashboard-test/);
+  assert.match(src, /usageQuery\.data\?\.summary/);
+  assert.match(src, /usageQuery\.data!\.recent/);
+  assert.match(src, /invalidateQueries\(\{ queryKey: \['gemini-ai', 'usage'/);
+  assert.match(src, /invalidateQueries\(\{ queryKey: \['gemini-ai', 'conversations'/);
 });

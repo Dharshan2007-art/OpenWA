@@ -171,9 +171,13 @@ export class GeminiAiController {
   @RequireRole(ApiKeyRole.ADMIN)
   test(
     @Param('connectionKey') connectionKey: string,
-    @Body() body: { message?: string },
+    @Body() body: { message?: string; customerKey?: string },
   ) {
-    return this.admin.test(decodeURIComponent(connectionKey), body?.message ?? '');
+    return this.admin.test(
+      decodeURIComponent(connectionKey),
+      body?.message ?? '',
+      body?.customerKey,
+    );
   }
 
   @Get('meta/cloud-key')

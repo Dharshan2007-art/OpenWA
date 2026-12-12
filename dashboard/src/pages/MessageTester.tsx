@@ -488,8 +488,6 @@ reader.readAsDataURL(file);
   const singleNeedsName = singleKeys.some(key => ['name', 'first_name', 'last_name'].includes(key.toLowerCase()));
   const singleSharedKeys = singleKeys.filter(key => !isAutoKey(key, []));
   const bulkIssues = useMemo(() => bulkReport.entries.filter(e => e.verdict !== 'valid'), [bulkReport]);
-
-
   const bulkNameVars = (chatId: string): Record<string, string> => bulkPreviewByChat.get(chatId)?.vars ?? {};
   const pollOptionsFilled = pollOptions.map(o => o.trim()).filter(o => o.length > 0);
   const lat = parseFloat(latitude);
@@ -1412,43 +1410,88 @@ const bulkTextTooLong =
                     {t('messageTester.bulkRecipientsCount', { count: bulkRecipientList.length })}
                   </span>
                   {bulkReport.entries.length > 0 && (
-                    <div role="status" style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
+                    <div role="status" className="bulk-recipient-report" style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
+                      <strong>Total {bulkReport.counts.total}</strong> ·{' '}
                       <strong>{bulkReport.counts.valid} valid</strong> · {bulkReport.counts.invalid} invalid ·{' '}
                       {bulkReport.counts.duplicate} duplicate
-                      {bulkReport.counts.overLimit > 0 ? ` · ${bulkReport.counts.overLimit} over the ${BULK_MAX_RECIPIENTS} limit (not sent)` : ''}
-                      {bulkIssues.length > 0 && (
+                      {bulkReport.counts.overLimit > 0
+                        ? ` · ${bulkReport.counts.overLimit} over the ${BULK_MAX_RECIPIENTS} limit (not sent)`
+                        : ''}
+                      <div style={{ maxHeight: '14rem', overflow: 'auto', marginTop: '0.5rem' }}>
+                        <table className="bulk-recipient-preview-table" style={{ width: '100%', fontSize: '0.8rem', borderCollapse: 'collapse' }}>
+                          <thead>
+                            <tr>
+                              <th style={{ textAlign: 'left', padding: '0.25rem 0.4rem' }}>Phone number</th>
+                              <th style={{ textAlign: 'left', padding: '0.25rem 0.4rem' }}>Recipient name</th>
+                              <th style={{ textAlign: 'left', padding: '0.25rem 0.4rem' }}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {bulkReport.entries.slice(0, 200).map((e, i) => {
+                              const phone =
+                                e.chatId?.endsWith('@c.us')
+                                  ? `+${e.chatId.split('@')[0]}`
+                                  : e.chatId || e.raw;
+                              const statusLabel =
+                                e.verdict === 'valid'
+                                  ? 'Valid'
+                                  : e.verdict === 'duplicate'
+                                    ? 'Duplicate'
+                                    : e.verdict === 'over_limit'
+                                      ? 'Over limit'
+                                      : 'Invalid';
+                              return (
+                                <tr key={`${e.line}-${i}`}>
+                                  <td style={{ padding: '0.25rem 0.4rem' }}>{phone}</td>
+                                  <td style={{ padding: '0.25rem 0.4rem' }}>{e.name || '—'}</td>
+                                  <td style={{ padding: '0.25rem 0.4rem' }} title={e.reason}>
+                                    {statusLabel}
+                                    {e.reason ? ` — ${e.reason}` : ''}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                        {bulkReport.entries.length > 200 && (
+                          <div>... and {bulkReport.entries.length - 200} more</div>
+                        )}
+                      </div>
+                      {bulkValidEntries.length > 0 && content.trim() && (
                         <details style={{ marginTop: '0.4rem' }}>
-                          <summary>Show the {bulkIssues.length} line(s) that will not be sent</summary>
-                          <div style={{ maxHeight: '12rem', overflow: 'auto', marginTop: '0.3rem' }}>
-                            <table style={{ width: '100%', fontSize: '0.8rem' }}>
-                              <tbody>
-                                {bulkIssues.slice(0, 200).map((e, i) => (
-                                  <tr key={i}>
-                                    <td style={{ paddingRight: '0.6rem' }}>Line {e.line}</td>
-                                    <td style={{ paddingRight: '0.6rem' }}>{e.raw}</td>
-                                    <td>{e.reason}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                            {bulkIssues.length > 200 && <div>... and {bulkIssues.length - 200} more</div>}
-                          </div>
-                        </details>
-                      )}
-                      {bulkValidEntries.length > 0 && (
-                        <details style={{ marginTop: '0.4rem' }} open>
-                          <summary>Preview (first {Math.min(3, bulkValidEntries.length)} of {bulkValidEntries.length})</summary>
-                          {bulkValidEntries.slice(0, 3).map((e, i) => (
-                            <div key={i} style={{ margin: '0.3rem 0', padding: '0.4rem', border: '1px solid var(--border)', borderRadius: 4 }}>
-                              <div style={{ opacity: 0.7 }}>To {e.chatId}{e.name ? ` (${e.name})` : ''}</div>
-                              <div style={{ whiteSpace: 'pre-wrap' }}>{(bulkPreviewByChat.get(e.chatId as string)?.text ?? renderRecipientText(content, e.name))}</div>
-                              {(mediaFile || bulkAttachment) && (
+                          <summary>
+                            Personalized message preview (first {Math.min(3, bulkValidEntries.length)} of{' '}
+                            {bulkValidEntries.length})
+                          </summary>
+                          {bulkValidEntries.slice(0, 3).map((e, i) => {
+                            const phone =
+                              e.chatId?.endsWith('@c.us') ? e.chatId.split('@')[0] : '';
+                            return (
+                              <div
+                                key={i}
+                                style={{
+                                  margin: '0.3rem 0',
+                                  padding: '0.4rem',
+                                  border: '1px solid var(--border)',
+                                  borderRadius: 4,
+                                }}
+                              >
                                 <div style={{ opacity: 0.7 }}>
-                                  Attachment: {mediaFile ? mediaFile.filename : mediaUrl.trim()}
+                                  To {e.chatId}
+                                  {e.name ? ` (${e.name})` : ''}
                                 </div>
-                              )}
-                            </div>
-                          ))}
+                                <div style={{ whiteSpace: 'pre-wrap' }}>
+                                  {bulkPreviewByChat.get(e.chatId as string)?.text ??
+                                    renderRecipientText(content, e.name, bulkFallbackName, phone)}
+                                </div>
+                                {(mediaFile || bulkAttachment) && (
+                                  <div style={{ opacity: 0.7 }}>
+                                    Attachment: {mediaFile ? mediaFile.filename : mediaUrl.trim()}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </details>
                       )}
                     </div>
@@ -1545,6 +1588,36 @@ onChange={e => {
   </div>
 )}
                   <label htmlFor="mt-12">{t('messageTester.messageContent')}</label>
+                  <div
+                    className="bulk-variable-map"
+                    style={{
+                      marginBottom: '0.5rem',
+                      padding: '0.55rem 0.65rem',
+                      border: '1px solid var(--border)',
+                      borderRadius: 6,
+                      fontSize: '0.82rem',
+                    }}
+                  >
+                    <strong>Variable Mapping – Quick Reference</strong>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.4rem' }}>
+                      <button
+                        type="button"
+                        className="browse-btn"
+                        onClick={() => setContent(current => `${current}{{name}}`)}
+                        title="Insert recipient name"
+                      >
+                        {'{{name}}'} – Recipient&apos;s name
+                      </button>
+                      <button
+                        type="button"
+                        className="browse-btn"
+                        onClick={() => setContent(current => `${current}{{phone}}`)}
+                        title="Insert recipient phone"
+                      >
+                        {'{{phone}}'} – Recipient&apos;s phone number
+                      </button>
+                    </div>
+                  </div>
                   <textarea
                     id="mt-12"
                     value={content}

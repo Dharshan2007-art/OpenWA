@@ -63,6 +63,41 @@
   margin-bottom: 0.75rem;
 }
 
+.gemini-ai-page .gemini-ai-enable-field {
+  align-items: flex-start;
+}
+
+.gemini-ai-page .gemini-ai-enable-label {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.gemini-ai-page .gemini-ai-enable-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 7.5rem;
+  justify-content: center;
+  font-weight: 600;
+}
+
+.gemini-ai-page .gemini-ai-enable-btn.is-disabled {
+  background: #b42318;
+  border-color: #b42318;
+  color: #fff;
+}
+
+.gemini-ai-page .gemini-ai-enable-btn.is-enabled {
+  background: #1b7f3a;
+  border-color: #1b7f3a;
+  color: #fff;
+}
+
+.gemini-ai-page .gemini-ai-enable-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
 .gemini-ai-page .gemini-ai-field label {
   font-size: 0.85rem;
   opacity: 0.85;

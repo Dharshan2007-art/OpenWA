@@ -14,6 +14,8 @@ import { useToast } from '../hooks/useToast';
 import './GeminiAi.css';
 
 const CLOUD_KEY = 'cloud:default';
+/** Dedicated dry-run conversation — never a real WhatsApp customer id. */
+const DASHBOARD_TEST_CUSTOMER = 'gemini-dashboard-test';
 
 export function GeminiAi() {
   const { t } = useTranslation();
@@ -30,7 +32,8 @@ export function GeminiAi() {
   const [knowledgeTitle, setKnowledgeTitle] = useState('');
   const [knowledgeContent, setKnowledgeContent] = useState('');
   const [knowledgeKind, setKnowledgeKind] = useState('faq');
-  const [handoverCustomer, setHandoverCustomer] = useState('');
+  const [handoverCustomer, setHandoverCustomer] = useState(DASHBOARD_TEST_CUSTOMER);
+  const [togglingEnabled, setTogglingEnabled] = useState(false);
 
   const statusQuery = useQuery({
     queryKey: ['gemini-ai', 'status'],
@@ -109,20 +112,46 @@ export function GeminiAi() {
     }
   }, [connectionKey, draft, queryClient, t, toast]);
 
+  const toggleConnectionEnabled = useCallback(async () => {
+    if (togglingEnabled) return;
+    const current = Boolean(draft.enabled);
+    const next = !current;
+    setTogglingEnabled(true);
+    try {
+      const saved = await geminiAiApi.updateConfig(connectionKey, { enabled: next });
+      setDraft(d => ({ ...d, enabled: Boolean(saved.enabled) }));
+      toast.success(t('geminiAi.saved'));
+      await queryClient.invalidateQueries({ queryKey: ['gemini-ai', 'config', connectionKey] });
+    } catch (err) {
+      // Keep the previous enabled value — never flip the button on a failed save.
+      toast.error(err instanceof Error ? err.message : t('geminiAi.saveFailed'));
+    } finally {
+      setTogglingEnabled(false);
+    }
+  }, [connectionKey, draft.enabled, queryClient, t, toast, togglingEnabled]);
+
   const runTest = useCallback(async () => {
     setTestResult(null);
     setTestError(null);
     try {
-      const result = await geminiAiApi.test(connectionKey, testMessage);
+      const result = await geminiAiApi.test(connectionKey, testMessage, DASHBOARD_TEST_CUSTOMER);
       if (!result.ok) {
         setTestError(result.error || t('geminiAi.testFailed'));
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['gemini-ai', 'usage', connectionKey] }),
+          queryClient.invalidateQueries({ queryKey: ['gemini-ai', 'conversations', connectionKey] }),
+        ]);
         return;
       }
       setTestResult(result.text || '');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['gemini-ai', 'usage', connectionKey] }),
+        queryClient.invalidateQueries({ queryKey: ['gemini-ai', 'conversations', connectionKey] }),
+      ]);
     } catch (err) {
       setTestError(err instanceof Error ? err.message : t('geminiAi.testFailed'));
     }
-  }, [connectionKey, t, testMessage]);
+  }, [connectionKey, queryClient, t, testMessage]);
 
   const addKnowledge = useCallback(async () => {
     try {
@@ -225,15 +254,26 @@ export function GeminiAi() {
           <Loader2 className="animate-spin" size={18} />
         ) : (
           <>
-            <div className="gemini-ai-field">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={Boolean(draft.enabled)}
-                  onChange={e => setDraft(d => ({ ...d, enabled: e.target.checked }))}
-                />{' '}
-                {t('geminiAi.enabledForConnection')}
-              </label>
+            <div className="gemini-ai-field gemini-ai-enable-field">
+              <span className="gemini-ai-enable-label">{t('geminiAi.enabledForConnection')}</span>
+              <button
+                type="button"
+                className={`gemini-ai-enable-btn ${draft.enabled ? 'is-enabled' : 'is-disabled'}`}
+                disabled={togglingEnabled || configQuery.isFetching}
+                aria-busy={togglingEnabled}
+                aria-pressed={Boolean(draft.enabled)}
+                onClick={() => void toggleConnectionEnabled()}
+              >
+                {togglingEnabled ? (
+                  <>
+                    <Loader2 className="animate-spin" size={14} /> {t('geminiAi.saving')}
+                  </>
+                ) : draft.enabled ? (
+                  '✓ Enable'
+                ) : (
+                  '✕ Disable'
+                )}
+              </button>
             </div>
             <div className="gemini-ai-field">
               <label htmlFor="geminiModel">{t('geminiAi.model')}</label>
@@ -412,6 +452,7 @@ export function GeminiAi() {
 
       <section className="gemini-ai-panel">
         <h2>{t('geminiAi.testHeading')}</h2>
+        <p className="gemini-ai-muted">{t('geminiAi.testCustomerHint')}</p>
         <div className="gemini-ai-field">
           <label htmlFor="testMsg">{t('geminiAi.testMessage')}</label>
           <textarea id="testMsg" value={testMessage} onChange={e => setTestMessage(e.target.value)} />
@@ -428,15 +469,36 @@ export function GeminiAi() {
       <section className="gemini-ai-panel">
         <h2>{t('geminiAi.usageHeading')}</h2>
         <div className="gemini-ai-usage">
-          {Object.entries(usageQuery.data ?? {}).map(([k, v]) => (
+          {Object.entries(usageQuery.data?.summary ?? {}).map(([k, v]) => (
             <span key={k} className="gemini-ai-pill">
               {k}: {v}
             </span>
           ))}
-          {!usageQuery.data || Object.keys(usageQuery.data).length === 0 ? (
+          {!usageQuery.data?.summary || Object.keys(usageQuery.data.summary).length === 0 ? (
             <span className="gemini-ai-muted">{t('geminiAi.noUsage')}</span>
           ) : null}
         </div>
+        {(usageQuery.data?.recent?.length ?? 0) > 0 ? (
+          <ul className="gemini-ai-list" style={{ marginTop: '0.75rem' }}>
+            {usageQuery.data!.recent.slice(0, 10).map(ev => (
+              <li key={ev.id}>
+                <div>
+                  <strong>
+                    {ev.kind}
+                    {ev.model ? ` · ${ev.model}` : ''}
+                    {ev.customerKey ? ` · ${ev.customerKey}` : ''}
+                  </strong>
+                  <div className="gemini-ai-muted">
+                    {ev.latencyMs != null ? `${ev.latencyMs}ms` : '—'}
+                    {ev.promptChars != null ? ` · in ${ev.promptChars}` : ''}
+                    {ev.outputChars != null ? ` · out ${ev.outputChars}` : ''}
+                    {ev.createdAt ? ` · ${new Date(ev.createdAt).toLocaleString()}` : ''}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </section>
 
       <section className="gemini-ai-panel">

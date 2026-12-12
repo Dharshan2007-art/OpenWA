@@ -38,6 +38,11 @@ export class GeminiAiInboundService {
       const priority = this.orchestrator.getReplyPriority(config);
       const text = extractInboundText(message);
 
+      // Human takeover / pause stops all automatic replies for this chat (rules + AI).
+      if (await this.orchestrator.isAiHandoverBlocked(connectionKey, chatId)) {
+        return;
+      }
+
       const runRules = async (): Promise<boolean> => {
         if (!this.automationRules) return false;
         if (priority === 'ai_only') return false;

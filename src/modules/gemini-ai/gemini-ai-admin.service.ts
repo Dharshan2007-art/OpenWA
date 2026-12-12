@@ -182,15 +182,22 @@ export class GeminiAiAdminService {
     state: 'bot' | 'human' | 'paused',
     reason?: string,
   ) {
-    return this.orchestrator.setHandover(connectionKey, customerKey, state, reason);
+    const key = customerKey?.trim() ?? '';
+    if (!key) {
+      throw new BadRequestException('customerKey is required');
+    }
+    if (state !== 'bot' && state !== 'human' && state !== 'paused') {
+      throw new BadRequestException('state must be bot, human, or paused');
+    }
+    return this.orchestrator.setHandover(connectionKey, key, state, reason);
   }
 
   async usage(connectionKey: string) {
-    return this.orchestrator.usageSummary(connectionKey, 24);
+    return this.orchestrator.usageDetails(connectionKey, 24);
   }
 
-  async test(connectionKey: string, message: string) {
-    return this.orchestrator.testPrompt(connectionKey, message);
+  async test(connectionKey: string, message: string, customerKey?: string) {
+    return this.orchestrator.testPrompt(connectionKey, message, { customerKey });
   }
 
   defaultCloudKey(): string {

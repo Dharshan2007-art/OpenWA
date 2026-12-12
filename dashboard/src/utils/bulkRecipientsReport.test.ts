@@ -94,3 +94,39 @@ test('the name placeholder is rendered, with a fallback', () => {
   assert.equal(renderRecipientText('Hi {{name}}!', 'Ravi'), 'Hi Ravi!');
   assert.equal(renderRecipientText('Hi {{ Name }}!', undefined, 'there'), 'Hi there!');
 });
+
+test('phone placeholder is rendered', () => {
+  assert.equal(renderRecipientText('Call {{phone}}', 'Ravi', 'there', '919876543210'), 'Call 919876543210');
+});
+
+test('CSV header phone,name is skipped and data rows keep names', () => {
+  const report = analyzeBulkRecipients(
+    ['phone,name', '+9162812345678,Arun', '+919876543210,Globex', '+919876543211,Karthik'].join('\n'),
+  );
+  assert.equal(report.counts.valid, 3);
+  assert.equal(report.counts.invalid, 0);
+  assert.deepEqual(
+    report.entries.map(e => e.name),
+    ['Arun', 'Globex', 'Karthik'],
+  );
+});
+
+test('TXT phone,name lines and phone-only lines both work', () => {
+  const report = analyzeBulkRecipients('+9162812345678,Arun\n+919876543210\n+919876543211,Karthik');
+  assert.equal(report.counts.valid, 3);
+  assert.equal(report.entries[0].name, 'Arun');
+  assert.equal(report.entries[1].name, undefined);
+  assert.equal(report.entries[2].name, 'Karthik');
+});
+
+test('quoted CSV names with commas are preserved', () => {
+  const [e] = entries('+919876543210,"Globex, Inc"');
+  assert.equal(e.verdict, 'valid');
+  assert.equal(e.name, 'Globex, Inc');
+});
+
+test('missing names stay valid', () => {
+  const [e] = entries('+919876543210,');
+  assert.equal(e.verdict, 'valid');
+  assert.equal(e.name, undefined);
+});

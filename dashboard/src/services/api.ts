@@ -1990,11 +1990,33 @@ export const geminiAiApi = {
       body: JSON.stringify(body),
     }),
   usage: (connectionKey: string) =>
-    request<Record<string, number>>(`/gemini-ai/usage/${geminiKey(connectionKey)}`),
-  test: (connectionKey: string, message: string) =>
-    request<{ ok: boolean; text?: string; error?: string }>(
+    request<GeminiAiUsageResponse>(`/gemini-ai/usage/${geminiKey(connectionKey)}`),
+  test: (connectionKey: string, message: string, customerKey?: string) =>
+    request<{ ok: boolean; text?: string; error?: string; customerKey?: string; reason?: string }>(
       `/gemini-ai/test/${geminiKey(connectionKey)}`,
-      { method: 'POST', body: JSON.stringify({ message }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, ...(customerKey ? { customerKey } : {}) }),
+      },
     ),
   cloudKey: () => request<{ connectionKey: string }>('/gemini-ai/meta/cloud-key'),
 };
+
+export interface GeminiAiUsageEvent {
+  id: string;
+  connectionKey: string;
+  kind: string;
+  model: string | null;
+  customerKey: string | null;
+  latencyMs: number | null;
+  promptChars: number | null;
+  outputChars: number | null;
+  detail: string | null;
+  createdAt: string;
+}
+
+export interface GeminiAiUsageResponse {
+  sinceHours: number;
+  summary: Record<string, number>;
+  recent: GeminiAiUsageEvent[];
+}

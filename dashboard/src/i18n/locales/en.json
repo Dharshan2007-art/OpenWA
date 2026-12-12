@@ -123,7 +123,8 @@
     "pause": "Pause AI",
     "resumeAi": "Resume AI",
     "handoverUpdated": "Handover updated",
-    "conversationsHeading": "Recent conversation turns"
+    "conversationsHeading": "Recent conversation turns",
+    "testCustomerHint": "Dashboard tests use the dedicated gemini-dashboard-test conversation (no WhatsApp send)."
   },
   "chats": {
     "edited": "Edited",

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { MoreThan, Repository } from 'typeorm';
@@ -19,6 +20,9 @@ import {
   truncateOutput,
 } from './gemini-prompt.util';
 import { resolveGeminiEnv } from './gemini-ai.env';
+
+/** Dedicated customer key for dashboard dry-run tests (never a real WhatsApp id). */
+export const DASHBOARD_TEST_CUSTOMER_KEY = 'gemini-dashboard-test';
 
 export type GeminiInboundMessage = {
   connectionKey: string;
@@ -97,6 +101,13 @@ export class GeminiOrchestratorService {
     const p = this.getReplyPriority(config);
     if (p === 'rules_only') return false;
     return this.client.isGloballyEnabled();
+  }
+
+  /** True when human takeover or pause blocks automatic replies for this customer. */
+  async isAiHandoverBlocked(connectionKey: string, customerKey: string): Promise<boolean> {
+    if (!connectionKey || !customerKey) return false;
+    const handover = await this.handovers.findOne({ where: { connectionKey, customerKey } });
+    return !!handover && (handover.state === 'human' || handover.state === 'paused');
   }
 
   /**
@@ -266,20 +277,80 @@ export class GeminiOrchestratorService {
   }
 
   /**
-   * Dry-run for the dashboard test box — does not claim inbound messages or send WhatsApp.
+   * Dashboard dry-run: calls Gemini, records usage, persists turns for a dedicated test customer.
+   * Never claims real inbound WhatsApp ids and never sends WhatsApp.
+   * Works when the env key is configured even if per-connection AI remains disabled (safe for prod).
    */
-  async testPrompt(connectionKey: string, message: string): Promise<{ ok: boolean; text?: string; error?: string }> {
+  async testPrompt(
+    connectionKey: string,
+    message: string,
+    options?: { customerKey?: string },
+  ): Promise<{
+    ok: boolean;
+    text?: string;
+    error?: string;
+    customerKey: string;
+    reason?: string;
+  }> {
+    const customerKey = normalizeDashboardTestCustomerKey(options?.customerKey);
     const config = await this.ensureConfig(connectionKey);
+    const input: GeminiInboundMessage = {
+      connectionKey,
+      customerKey,
+      waMessageId: `dashboard-test:${randomUUID()}`,
+      text: message,
+    };
+
     if (!this.client.isGloballyEnabled()) {
-      return { ok: false, error: 'Gemini is disabled or GEMINI_API_KEY is missing' };
+      await this.recordUsage(input, 'disabled', null, null, 'Gemini is disabled or GEMINI_API_KEY is missing');
+      return {
+        ok: false,
+        error: 'Gemini is disabled or GEMINI_API_KEY is missing',
+        customerKey,
+        reason: 'disabled',
+      };
     }
+
+    if (await this.isAiHandoverBlocked(connectionKey, customerKey)) {
+      const handover = await this.handovers.findOne({ where: { connectionKey, customerKey } });
+      const state = handover?.state ?? 'human';
+      await this.recordUsage(input, 'handover_skip', null, null, `state=${state}`);
+      return {
+        ok: false,
+        error: `AI automatic replies are stopped for this test conversation (state=${state})`,
+        customerKey,
+        reason: 'handover',
+      };
+    }
+
+    const userText = sanitizeCustomerText(message);
+    if (!userText) {
+      return { ok: false, error: 'Message is empty', customerKey, reason: 'empty' };
+    }
+
     const knowledgeRows = await this.knowledge.find({
       where: { connectionKey, enabled: true },
-      order: { sortOrder: 'ASC' },
+      order: { sortOrder: 'ASC', createdAt: 'ASC' },
       take: 50,
     });
     const env = resolveGeminiEnv();
     const model = (config.model?.trim() || env.model).slice(0, 120);
+    const memoryLimit = Math.min(Math.max(config.memoryMessageLimit ?? 12, 1), 40);
+    const history = await this.conversations.find({
+      where: { connectionKey, customerKey },
+      order: { createdAt: 'DESC' },
+      take: memoryLimit,
+    });
+    history.reverse();
+
+    const contents: Array<{ role: 'user' | 'model'; text: string }> = [];
+    for (const h of history) {
+      if (h.role === 'user' || h.role === 'model') {
+        contents.push({ role: h.role, text: h.content.slice(0, 4000) });
+      }
+    }
+    contents.push({ role: 'user', text: userText });
+
     const result = await this.client.generate({
       model,
       systemInstruction: buildSystemInstruction({
@@ -287,11 +358,43 @@ export class GeminiOrchestratorService {
         language: config.responseLanguage,
         knowledge: knowledgeRows.map(k => ({ kind: k.kind, title: k.title, content: k.content })),
       }),
-      contents: [{ role: 'user', text: sanitizeCustomerText(message) }],
+      contents,
       temperature: config.temperature,
+      maxOutputTokens: Math.min(
+        env.maxOutputTokens,
+        Math.ceil((config.maxResponseLength ?? 800) / 2) + 64,
+      ),
     });
-    if (!result.ok) return { ok: false, error: result.detail };
-    return { ok: true, text: truncateOutput(result.text, config.maxResponseLength) };
+
+    if (!result.ok) {
+      await this.recordUsage(
+        input,
+        result.reason === 'quota'
+          ? 'quota'
+          : result.reason === 'timeout'
+            ? 'timeout'
+            : result.reason === 'rate_limited'
+              ? 'rate_limited'
+              : 'error',
+        model,
+        result.latencyMs,
+        result.detail,
+      );
+      const fallback = config.fallbackMessage?.trim() || DEFAULT_FALLBACK;
+      await this.persistTurn(input, userText, fallback);
+      return {
+        ok: false,
+        error: result.detail || 'Gemini request failed',
+        text: truncateOutput(fallback, config.maxResponseLength),
+        customerKey,
+        reason: result.reason,
+      };
+    }
+
+    const reply = truncateOutput(result.text, config.maxResponseLength);
+    await this.persistTurn(input, userText, reply);
+    await this.recordUsage(input, 'success', result.model, result.latencyMs, null, userText.length, reply.length);
+    return { ok: true, text: reply, customerKey, reason: 'ok' };
   }
 
   async clearConversation(connectionKey: string, customerKey: string): Promise<number> {
@@ -305,9 +408,10 @@ export class GeminiOrchestratorService {
     state: 'bot' | 'human' | 'paused',
     reason?: string,
   ): Promise<GeminiAiHandover> {
-    let row = await this.handovers.findOne({ where: { connectionKey, customerKey } });
+    const key = customerKey.trim().slice(0, 320);
+    let row = await this.handovers.findOne({ where: { connectionKey, customerKey: key } });
     if (!row) {
-      row = this.handovers.create({ connectionKey, customerKey, state, reason: reason ?? null });
+      row = this.handovers.create({ connectionKey, customerKey: key, state, reason: reason ?? null });
     } else {
       row.state = state;
       row.reason = reason ?? null;
@@ -317,14 +421,54 @@ export class GeminiOrchestratorService {
   }
 
   async usageSummary(connectionKey: string, sinceHours = 24): Promise<Record<string, number>> {
-    const since = new Date(Date.now() - sinceHours * 3600_000);
+    const details = await this.usageDetails(connectionKey, sinceHours);
+    return details.summary;
+  }
+
+  async usageDetails(
+    connectionKey: string,
+    sinceHours = 24,
+  ): Promise<{
+    sinceHours: number;
+    summary: Record<string, number>;
+    recent: Array<{
+      id: string;
+      connectionKey: string;
+      kind: GeminiAiUsageEvent['kind'];
+      model: string | null;
+      customerKey: string | null;
+      latencyMs: number | null;
+      promptChars: number | null;
+      outputChars: number | null;
+      detail: string | null;
+      createdAt: Date;
+    }>;
+  }> {
+    const hours = Number.isFinite(sinceHours) ? Math.min(Math.max(sinceHours, 1), 168) : 24;
+    const since = new Date(Date.now() - hours * 3600_000);
     const rows = await this.usage.find({
       where: { connectionKey, createdAt: MoreThan(since) },
+      order: { createdAt: 'DESC' },
       take: 5000,
     });
-    const out: Record<string, number> = {};
-    for (const r of rows) out[r.kind] = (out[r.kind] ?? 0) + 1;
-    return out;
+    const summary: Record<string, number> = {};
+    for (const r of rows) summary[r.kind] = (summary[r.kind] ?? 0) + 1;
+    return {
+      sinceHours: hours,
+      summary,
+      recent: rows.slice(0, 25).map(r => ({
+        id: r.id,
+        connectionKey: r.connectionKey,
+        kind: r.kind,
+        model: r.model,
+        customerKey: r.customerKey,
+        latencyMs: r.latencyMs,
+        promptChars: r.promptChars,
+        outputChars: r.outputChars,
+        detail: r.detail,
+        createdAt: r.createdAt,
+      })),
+    };
   }
 
   private async persistTurn(input: GeminiInboundMessage, userText: string, modelText: string): Promise<void> {
@@ -384,4 +528,19 @@ export class GeminiOrchestratorService {
       // Usage accounting must never break messaging.
     }
   }
+}
+
+/** Keep dashboard test customers isolated from real WhatsApp ids. */
+export function normalizeDashboardTestCustomerKey(raw?: string): string {
+  const trimmed = (raw ?? '').trim().slice(0, 320);
+  if (!trimmed) return DASHBOARD_TEST_CUSTOMER_KEY;
+  // Prefer explicit test prefixes; otherwise still allow dedicated dashboard key.
+  if (
+    trimmed === DASHBOARD_TEST_CUSTOMER_KEY ||
+    trimmed.startsWith('gemini-dashboard-test') ||
+    trimmed.startsWith('test:')
+  ) {
+    return trimmed;
+  }
+  return `test:${trimmed}`;
 }

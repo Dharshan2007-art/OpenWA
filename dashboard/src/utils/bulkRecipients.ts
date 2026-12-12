@@ -1,3 +1,4 @@
+import { isRecipientHeaderLine } from './csvFields.ts';
 import { normalizePhoneDigits, normalizePhoneText } from './phone.ts';
 
 // The backend caps a bulk batch at 100 messages (ArrayMaxSize on SendBulkMessageDto).
@@ -30,12 +31,6 @@ export const BULK_RECIPIENTS_FILE_MAX_BYTES = 2 * 1024 * 1024;
  * are phone-number formatting (`+1 (555) 010-2233` is one entry, not five), and no WhatsApp chat id
  * shape contains a comma, a semicolon or a tab.
  */
-const FIELD_SEPARATORS = /[,;\t\u060C\u061B]/;
-
-// A quote at the edge of a field is the CSV quoting of a cell, never part of a chat id: `"123@g.us"` is the chat id
-// 123@g.us. Quotes are not tracked across fields or lines, so one that never closes cannot swallow what follows it.
-const stripEdgeQuotes = (field: string): string => field.replace(/^"/, '').replace(/"$/, '').trim();
-
 /**
  * Fewest digits a bare number may carry to be treated as a phone number, matching the bound the
  * gateway and the session form already enforce (`/^[0-9]{6,15}$/`).
@@ -57,16 +52,24 @@ const MAX_PHONE_DIGITS = 15;
  * server. The server list is what keeps an email out; a numeric local part alone would still let
  * `12345@qq.com` through.
  */
+const FIELD_SEPARATORS = /[,;\t\u060C\u061B]/;
+
+// A quote at the edge of a field is the CSV quoting of a cell, never part of a chat id: `"123@g.us"` is the chat id
+// 123@g.us. Quotes are not tracked across fields or lines, so one that never closes cannot swallow what follows it.
+const stripEdgeQuotes = (field: string): string => field.replace(/^"/, '').replace(/"$/, '').trim();
+
 const CHAT_ID = /^[0-9][0-9:-]*@(c\.us|g\.us|s\.whatsapp\.net|lid|newsletter|broadcast)$/i;
 
 export function parseBulkRecipients(text: string): string[] {
   const seen = new Set<string>();
   // Folded before the split, so a list in the digits and the commas of another script is split as it reads.
   for (const rawLine of normalizePhoneText(text).split(/\r\n?|\n/)) {
+    if (!rawLine.trim() || isRecipientHeaderLine(rawLine)) continue;
     // Split into fields before anything else. The button offers `.csv`, and a row with more than one
     // column used to have its columns' digits CONCATENATED by the strip below: `1,628123456789`
     // became `1628123456789@c.us`, a different number that looks entirely plausible in the
     // recipients box. Splitting first keeps each column a candidate on its own.
+    // Named-recipient CSV with commas inside quotes is handled by analyzeBulkRecipients / csvFields.
     for (const rawField of rawLine.split(FIELD_SEPARATORS)) {
       const field = rawField.trim();
       if (!field) continue;

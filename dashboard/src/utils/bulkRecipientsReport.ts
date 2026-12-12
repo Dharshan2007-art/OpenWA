@@ -1,9 +1,9 @@
+import { isRecipientHeaderLine, splitDelimitedFields } from './csvFields.ts';
 import { normalizePhoneDigits, normalizePhoneText } from './phone.ts';
 
 export const BULK_REPORT_MAX_RECIPIENTS = 500;
 
 // Same rules as parseBulkRecipients in bulkRecipients.ts; keep the two in sync.
-const FIELD_SEPARATORS = /[,;\t\u060C\u061B]/;
 const MIN_PHONE_DIGITS = 6;
 const MAX_PHONE_DIGITS = 15;
 const CHAT_ID = /^[0-9][0-9:-]*@(c\.us|g\.us|s\.whatsapp\.net|lid|newsletter|broadcast)$/i;
@@ -45,8 +45,6 @@ export interface AnalyzeOptions {
   defaultCountryCode?: string;
 }
 
-const stripEdgeQuotes = (field: string): string => field.replace(/^"/, '').replace(/"$/, '').trim();
-
 interface Candidate {
   chatId: string;
   name?: string;
@@ -68,26 +66,35 @@ function parseLine(line: string, countryCode: string): { recipients: Candidate[]
     pendingName = undefined;
   };
 
-  for (const rawField of line.split(FIELD_SEPARATORS)) {
-    const field = stripEdgeQuotes(rawField.trim());
-    if (!field) continue;
-    if (field.includes('@')) {
-      if (CHAT_ID.test(field)) addRecipient(field);
-      else problems.push(`Not a valid WhatsApp ID (an email address?): ${field}`);
-      continue;
-    }
-    if (HAS_LETTER.test(field)) {
-      addName(field);
-      continue;
-    }
-    let digits = normalizePhoneDigits(field);
-    if (digits.length >= MIN_PHONE_DIGITS && digits.length <= MAX_PHONE_DIGITS) {
-      if (countryCode && digits.length === 10) digits = countryCode + digits;
-      addRecipient(`${digits}@c.us`);
-    } else if (digits.length > MAX_PHONE_DIGITS) {
-      problems.push(`Too long: ${digits.length} digits (a phone number has at most ${MAX_PHONE_DIGITS})`);
-    } else if (digits.length > 0) {
-      shorts.push(field);
+  const expandPhoneOnlyField = (field: string): string[] => {
+    if (HAS_LETTER.test(field) || !/[,;\t\u060C\u061B]/.test(field)) return [field];
+    return field
+      .split(/[,;\t\u060C\u061B]/)
+      .map(part => part.trim())
+      .filter(Boolean);
+  };
+
+  for (const rawField of splitDelimitedFields(line)) {
+    for (const field of expandPhoneOnlyField(rawField.trim())) {
+      if (!field) continue;
+      if (field.includes('@')) {
+        if (CHAT_ID.test(field)) addRecipient(field);
+        else problems.push(`Not a valid WhatsApp ID (an email address?): ${field}`);
+        continue;
+      }
+      if (HAS_LETTER.test(field)) {
+        addName(field);
+        continue;
+      }
+      let digits = normalizePhoneDigits(field);
+      if (digits.length >= MIN_PHONE_DIGITS && digits.length <= MAX_PHONE_DIGITS) {
+        if (countryCode && digits.length === 10) digits = countryCode + digits;
+        addRecipient(`${digits}@c.us`);
+      } else if (digits.length > MAX_PHONE_DIGITS) {
+        problems.push(`Too long: ${digits.length} digits (a phone number has at most ${MAX_PHONE_DIGITS})`);
+      } else if (digits.length > 0) {
+        shorts.push(field);
+      }
     }
   }
 
@@ -116,6 +123,8 @@ export function analyzeBulkRecipients(text: string, options: AnalyzeOptions = {}
     .forEach((rawLine, index) => {
       if (!rawLine.trim()) return;
       const line = index + 1;
+      // Skip CSV headers such as `phone,name` so they are not reported as invalid rows.
+      if (isRecipientHeaderLine(rawLine)) return;
       const raw = rawLine.trim().slice(0, RAW_MAX_LENGTH);
       const parsed = parseLine(rawLine, countryCode);
 
@@ -158,6 +167,13 @@ export function analyzeBulkRecipients(text: string, options: AnalyzeOptions = {}
 }
 
 /** The preview of one message. The server's rendering stays authoritative. */
-export function renderRecipientText(template: string, name: string | undefined, fallbackName = ''): string {
-  return template.replace(/\{\{\s*name\s*\}\}/gi, name || fallbackName);
+export function renderRecipientText(
+  template: string,
+  name: string | undefined,
+  fallbackName = '',
+  phone = '',
+): string {
+  return template
+    .replace(/\{\{\s*name\s*\}\}/gi, name || fallbackName)
+    .replace(/\{\{\s*phone\s*\}\}/gi, phone);
 }

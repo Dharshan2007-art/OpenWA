@@ -24,7 +24,8 @@ Admin → **AI Automation** (`/gemini-ai`):
 
 - Connection picker (`cloud:default` or `session:<id>`)
 - Enable per connection, model, instructions, fallback, priority vs rules
-- Knowledge base, test prompt, usage counters, handover, recent turns
+- Knowledge base, test prompt (uses dedicated `gemini-dashboard-test` conversation; records usage + turns; never sends WhatsApp), usage counters/recent events (last 24h), handover, recent turns
+- Human takeover / pause stops automatic AI (and Baileys automation rules) for that customer only
 
 ## Reply priority
 

@@ -2,13 +2,13 @@
  * Per-recipient placeholder resolution for bulk sends. Everything here is a preview/pre-flight aid:
  * the server renders and re-checks every message, and refuses one with an unresolved {{key}}.
  */
+import { splitDelimitedFields } from './csvFields.ts';
+
 export const PLACEHOLDER_KEY_PATTERN = /\{\{\s*([\w.-]+)\s*\}\}/g;
 
-const SEPARATORS = /[,;\t\u060C\u061B]/;
 const PHONE_COLUMNS = new Set(['phone', 'number', 'mobile', 'whatsapp', 'phone_number', 'mobile_number', 'contact', 'chatid', 'chat_id']);
 const AUTO_KEYS = ['name', 'first_name', 'last_name', 'phone'];
 
-const unquote = (field: string): string => field.replace(/^"/, '').replace(/"$/, '').trim();
 const normalizeColumn = (name: string): string =>
   name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
 
@@ -38,15 +38,15 @@ export function parseRecipientTable(text: string): RecipientTable {
   const first = lines.findIndex(line => line.trim() !== '');
   if (first < 0) return empty;
 
-  const rawHeader = lines[first].split(SEPARATORS);
+  const rawHeader = splitDelimitedFields(lines[first]);
   if (rawHeader.some(field => field.replace(/\D/g, '').length >= 6 || field.includes('@'))) return empty;
-  const header = rawHeader.map(field => normalizeColumn(unquote(field.trim())));
+  const header = rawHeader.map(field => normalizeColumn(field.trim()));
   if (!header.some(column => PHONE_COLUMNS.has(column))) return empty;
 
   const rows = new Map<number, Record<string, string>>();
   for (let i = first + 1; i < lines.length; i++) {
     if (!lines[i].trim()) continue;
-    const fields = lines[i].split(SEPARATORS).map(field => unquote(field.trim()));
+    const fields = splitDelimitedFields(lines[i]);
     const record: Record<string, string> = {};
     header.forEach((column, index) => {
       if (column && fields[index]) record[column] = fields[index];
