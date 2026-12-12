@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import { createLogger } from '../../common/services/logger.service';
@@ -11,6 +11,7 @@ import {
   type WhatsAppCloudConfig,
 } from './whatsapp-cloud.config';
 import { verifyMetaHubSignature, verifyMetaSubscribeChallenge } from './whatsapp-cloud-signature';
+import { GeminiCloudInboundService } from '../gemini-ai/gemini-cloud-inbound.service';
 
 export interface WebhookHandleResult {
   status: number;
@@ -60,6 +61,9 @@ export class WhatsAppCloudWebhookService {
     @InjectRepository(WhatsAppCloudWebhookEvent, 'data')
     private readonly events: Repository<WhatsAppCloudWebhookEvent>,
     private readonly audit: AuditService,
+    @Optional()
+    @Inject(forwardRef(() => GeminiCloudInboundService))
+    private readonly geminiCloudInbound?: GeminiCloudInboundService,
   ) {}
 
   verifySubscription(query: Record<string, string>): WebhookHandleResult {
@@ -149,6 +153,19 @@ export class WhatsAppCloudWebhookService {
               idSuffix: message.id.slice(-8),
             },
           });
+          // Shared Gemini engine — fail-open; never blocks Meta ack path (already returned 200).
+          if (message.from && message.type === 'text') {
+            const body = typeof message.text?.body === 'string' ? message.text.body : '';
+            void this.geminiCloudInbound
+              ?.handleCloudMessage({
+                waMessageId: message.id,
+                from: message.from,
+                text: body,
+                timestamp: message.timestamp,
+                type: message.type,
+              })
+              .catch(() => undefined);
+          }
         }
 
         for (const status of value.statuses ?? []) {

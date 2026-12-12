@@ -28,7 +28,7 @@ export function WhatsAppCloud() {
     if (!status?.callbackUrlHint) return;
     const ok = await copyToClipboard(status.callbackUrlHint);
     if (ok) toast.success(t('cloudApi.copied'));
-    else toast.error(t('cloudApi.copyFailed'));
+    else toast.error(t('common.copyFailed'));
   }, [status?.callbackUrlHint, toast, t]);
 
   const runTest = useCallback(async () => {
@@ -56,7 +56,7 @@ export function WhatsAppCloud() {
 
   if (statusQuery.isLoading) {
     return (
-      <div className="cloud-api-loading">
+      <div className="cloud-api-page cloud-api-loading">
         <Loader2 className="animate-spin" size={24} />
         {t('cloudApi.loading')}
       </div>

@@ -108,6 +108,7 @@ describe('reported identities before a tombstone delivery reaches its hooks', ()
       undefined,
       undefined,
       undefined,
+      undefined, // geminiAiInbound
       mappings,
     );
   });

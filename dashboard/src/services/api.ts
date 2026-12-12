@@ -1897,3 +1897,104 @@ export const whatsappCloudApi = {
   testConnection: () =>
     request<WhatsAppCloudConnectionTest>('/whatsapp-cloud/test-connection', { method: 'POST' }),
 };
+
+export interface GeminiAiStatus {
+  envEnabled: boolean;
+  apiKeyConfigured: boolean;
+  defaultModel: string;
+  requestTimeoutMs: number;
+  maxOutputTokens: number;
+  maxRequestsPerMinute: number;
+}
+
+export interface GeminiAiConfig {
+  id: string;
+  connectionKey: string;
+  enabled: boolean;
+  model: string | null;
+  systemInstructions: string | null;
+  welcomeMessage: string | null;
+  fallbackMessage: string | null;
+  responseLanguage: string;
+  maxResponseLength: number;
+  responseDelayMs: number;
+  temperature: number | null;
+  replyPriority: 'rules_then_ai' | 'ai_then_rules' | 'rules_only' | 'ai_only';
+  maxRepliesPerConversation: number;
+  memoryMessageLimit: number;
+  businessHours: {
+    enabled: boolean;
+    days: number[];
+    startHour: number;
+    endHour: number;
+    timezone: string;
+    closedMessage: string;
+  } | null;
+}
+
+export interface GeminiKnowledgeItem {
+  id: string;
+  connectionKey: string;
+  kind: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  sortOrder: number;
+}
+
+const geminiKey = (connectionKey: string) => encodeURIComponent(connectionKey);
+
+export const geminiAiApi = {
+  getStatus: () => request<GeminiAiStatus>('/gemini-ai/status'),
+  listConfigs: () => request<GeminiAiConfig[]>('/gemini-ai/configs'),
+  getConfig: (connectionKey: string) =>
+    request<GeminiAiConfig>(`/gemini-ai/configs/${geminiKey(connectionKey)}`),
+  updateConfig: (connectionKey: string, body: Partial<GeminiAiConfig>) =>
+    request<GeminiAiConfig>(`/gemini-ai/configs/${geminiKey(connectionKey)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  listKnowledge: (connectionKey: string) =>
+    request<GeminiKnowledgeItem[]>(`/gemini-ai/knowledge/${geminiKey(connectionKey)}`),
+  createKnowledge: (
+    connectionKey: string,
+    body: { kind: string; title: string; content: string; enabled?: boolean },
+  ) =>
+    request<GeminiKnowledgeItem>(`/gemini-ai/knowledge/${geminiKey(connectionKey)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteKnowledge: (id: string) =>
+    request<void>(`/gemini-ai/knowledge/item/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listConversations: (connectionKey: string, customerKey?: string) => {
+    const q = customerKey ? `?customerKey=${encodeURIComponent(customerKey)}` : '';
+    return request<
+      Array<{ id: string; customerKey: string; role: string; content: string; createdAt: string }>
+    >(`/gemini-ai/conversations/${geminiKey(connectionKey)}${q}`);
+  },
+  clearConversation: (connectionKey: string, customerKey: string) =>
+    request<{ deleted: number }>(
+      `/gemini-ai/conversations/${geminiKey(connectionKey)}?customerKey=${encodeURIComponent(customerKey)}`,
+      { method: 'DELETE' },
+    ),
+  listHandovers: (connectionKey: string) =>
+    request<Array<{ id: string; customerKey: string; state: string; reason: string | null }>>(
+      `/gemini-ai/handovers/${geminiKey(connectionKey)}`,
+    ),
+  setHandover: (
+    connectionKey: string,
+    body: { customerKey: string; state: 'bot' | 'human' | 'paused'; reason?: string },
+  ) =>
+    request(`/gemini-ai/handovers/${geminiKey(connectionKey)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  usage: (connectionKey: string) =>
+    request<Record<string, number>>(`/gemini-ai/usage/${geminiKey(connectionKey)}`),
+  test: (connectionKey: string, message: string) =>
+    request<{ ok: boolean; text?: string; error?: string }>(
+      `/gemini-ai/test/${geminiKey(connectionKey)}`,
+      { method: 'POST', body: JSON.stringify({ message }) },
+    ),
+  cloudKey: () => request<{ connectionKey: string }>('/gemini-ai/meta/cloud-key'),
+};

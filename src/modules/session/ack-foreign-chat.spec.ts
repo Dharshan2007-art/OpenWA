@@ -108,6 +108,7 @@ describe('a delivery ack names the chat of the message it advances', () => {
       undefined,
       undefined,
       undefined,
+      undefined, // geminiAiInbound
       {
         findPhoneForLid: (jid: string) => Promise.resolve(lidPhones.get(jid.split('@')[0]) ?? null),
       } as unknown as LidMappingStoreService,

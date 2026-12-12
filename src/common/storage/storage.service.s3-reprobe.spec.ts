@@ -53,6 +53,19 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
+/**
+ * Create a directory link the walk treats as a symbolic link.
+ * Windows rejects unprivileged `dir` symlinks (EPERM); junctions work without elevation and
+ * still report `lstat().isSymbolicLink() === true`, so production refusal stays exercised.
+ */
+function linkDirectory(target: string, linkPath: string): void {
+  if (process.platform === 'win32') {
+    fs.symlinkSync(target, linkPath, 'junction');
+    return;
+  }
+  fs.symlinkSync(target, linkPath);
+}
+
 function s3Error(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
@@ -499,6 +512,9 @@ describe('StorageService S3 re-probe and recovery', () => {
             { Key: 'media/sess1/b.bin', Size: 2000 },
             { Key: 'media/empty.bin', Size: 0 },
             { Key: 'media/../outside.bin', Size: 7 },
+            // Control-char keys are refused by isSafeStorageKey. Injected via S3 so Windows (which
+            // cannot create such filenames) still exercises the same export/count filter.
+            { Key: 'media/bad\u0001name.bin', Size: 9 },
           ],
         });
       }
@@ -508,7 +524,10 @@ describe('StorageService S3 re-probe and recovery', () => {
     warnSpyOf(svc);
     await flush();
     fs.writeFileSync(path.join(localPath, 'local-only.bin'), Buffer.alloc(500));
-    fs.writeFileSync(path.join(localPath, 'bad\u0001name.bin'), Buffer.alloc(9));
+    // POSIX can also plant the unsafe name on disk so the local-walk path is covered.
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(path.join(localPath, 'bad\u0001name.bin'), Buffer.alloc(9));
+    }
     const exported = jest.spyOn(transfer, 'createExportStream').mockResolvedValue(new PassThrough());
 
     const { count, sizeBytes } = await svc.getFileCount();
@@ -538,7 +557,7 @@ describe('StorageService S3 re-probe and recovery', () => {
       fs.mkdirSync(path.dirname(path.join(localPath, file)), { recursive: true });
       fs.writeFileSync(path.join(localPath, file), 'x');
     }
-    fs.symlinkSync(path.join(localPath, 'elsewhere'), path.join(localPath, 'statuses', 'linked'));
+    linkDirectory(path.join(localPath, 'elsewhere'), path.join(localPath, 'statuses', 'linked'));
     // A mode-000 directory is still readable by root, so the failure is injected for the one path.
     const readdir = fs.promises.readdir.bind(fs.promises) as (...args: unknown[]) => Promise<unknown>;
     const readdirSpy = jest

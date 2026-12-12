@@ -134,6 +134,7 @@ describe('MessageProjector holding inbound messages (PostgreSQL)', () => {
       undefined,
       undefined,
       undefined,
+      undefined, // geminiAiInbound (optional) — must not shift lidMappingStore into this slot
       findPhoneForLid ? ({ findPhoneForLid } as never) : undefined,
     );
   };

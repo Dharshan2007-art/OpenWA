@@ -27,6 +27,7 @@ import {
   UserCheck,
   ChartColumn,
   Cloud,
+  Bot,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useRole, type UserRole } from '../hooks/useRole';
@@ -54,6 +55,7 @@ const allNavItems = [
   { to: '/infrastructure', icon: Server, key: 'infrastructure' as const, adminOnly: true, unscopedOnly: true },
   { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true, unscopedOnly: true },
   { to: '/whatsapp-cloud', icon: Cloud, key: 'whatsappCloud' as const, adminOnly: true, unscopedOnly: true },
+  { to: '/gemini-ai', icon: Bot, key: 'geminiAi' as const, adminOnly: true, unscopedOnly: true },
   // Backend /audit is ADMIN-only too.
   { to: '/logs', icon: FileText, key: 'logs' as const, adminOnly: true },
   { to: '/mis', icon: ChartColumn, key: 'mis' as const, adminOnly: true },

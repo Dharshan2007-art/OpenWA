@@ -9,6 +9,7 @@ import { ApiKey, ApiKeyRole } from '../entities/api-key.entity';
 import { AuditService } from '../../audit/audit.service';
 import { AuditAction } from '../../audit/entities/audit-log.entity';
 import { CHAT_QUOTED_ALLOWED_KEY, CHAT_SCOPED_KEY, REQUIRED_ROLE_KEY } from '../decorators/auth.decorators';
+import { BULK_MESSAGES_MAX } from '../../message/dto/bulk-message.dto';
 
 function createMockApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
   return {
@@ -718,7 +719,11 @@ describe('ApiKeyGuard', () => {
       const apiKey = createMockApiKey({ allowedChats: [ALLOWED_GROUP] });
       (authService.validateApiKey as jest.Mock).mockResolvedValue(apiKey);
 
-      const messages = Array.from({ length: 101 }, () => ({ chatId: ALLOWED_GROUP, type: 'text' }));
+      // Cap is BULK_MESSAGES_MAX (shared with the DTO); one over that must fail before lid lookups.
+      const messages = Array.from({ length: BULK_MESSAGES_MAX + 1 }, () => ({
+        chatId: ALLOWED_GROUP,
+        type: 'text',
+      }));
       const context = createMockContext({ 'x-api-key': 'key' }, {}, '127.0.0.1', { messages });
       await expect(guard.canActivate(context)).rejects.toThrow(BadRequestException);
     });

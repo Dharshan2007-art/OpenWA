@@ -218,7 +218,7 @@ export class ApiKeyGuard implements CanActivate {
     if (messages === undefined || messages === null) return out;
     if (!Array.isArray(messages)) throw new BadRequestException('messages must be an array');
     // Reject an oversized batch here, before the per-entry lid lookups below: the pipe's
-    // @ArrayMaxSize(100) only runs after the guard, so without this one request could drive
+    // @ArrayMaxSize(BULK_MESSAGES_MAX) only runs after the guard, so without this one request could drive
     // thousands of sequential table queries.
     if (messages.length > ApiKeyGuard.CHAT_BULK_MAX) {
       throw new BadRequestException(`messages must contain at most ${ApiKeyGuard.CHAT_BULK_MAX} entries`);

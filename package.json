@@ -72,6 +72,7 @@
     "@bull-board/api": "^9.13.2",
     "@bull-board/express": "^9.13.2",
     "@bull-board/nestjs": "^9.13.2",
+    "@google/genai": "^3.9.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@nestjs/bullmq": "^11.0.5",
     "@nestjs/common": "^11.2.11",

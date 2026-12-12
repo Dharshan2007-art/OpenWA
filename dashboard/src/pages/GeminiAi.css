@@ -1,0 +1,151 @@
+.gemini-ai-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  max-width: 960px;
+}
+
+.gemini-ai-page .gemini-ai-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.gemini-ai-page .gemini-ai-panel {
+  border: 1px solid var(--border, #2a2a2a);
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  background: var(--surface, transparent);
+}
+
+.gemini-ai-page .gemini-ai-panel h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.gemini-ai-page .gemini-ai-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.gemini-ai-page .gemini-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  border: 1px solid var(--border, #333);
+}
+
+.gemini-ai-page .gemini-ai-pill.ok {
+  color: #1b7f3a;
+  border-color: #1b7f3a55;
+  background: #1b7f3a14;
+}
+
+.gemini-ai-page .gemini-ai-pill.warn {
+  color: #9a6b00;
+  border-color: #9a6b0055;
+  background: #9a6b0014;
+}
+
+.gemini-ai-page .gemini-ai-pill.off {
+  color: #777;
+}
+
+.gemini-ai-page .gemini-ai-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}
+
+.gemini-ai-page .gemini-ai-field label {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.gemini-ai-page .gemini-ai-field input,
+.gemini-ai-page .gemini-ai-field select,
+.gemini-ai-page .gemini-ai-field textarea {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--border, #333);
+  background: var(--input-bg, transparent);
+  color: inherit;
+  font: inherit;
+}
+
+.gemini-ai-page .gemini-ai-field textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.gemini-ai-page .gemini-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.gemini-ai-page .gemini-ai-actions button,
+.gemini-ai-page .gemini-ai-panel button {
+  cursor: pointer;
+  border-radius: 8px;
+  border: 1px solid var(--border, #333);
+  padding: 0.45rem 0.8rem;
+  background: var(--btn-bg, transparent);
+  color: inherit;
+  font: inherit;
+}
+
+.gemini-ai-page .gemini-ai-actions button.primary {
+  background: #111;
+  color: #fff;
+  border-color: #111;
+}
+
+.gemini-ai-page .gemini-ai-error {
+  color: #b42318;
+  font-size: 0.9rem;
+}
+
+.gemini-ai-page .gemini-ai-muted {
+  opacity: 0.75;
+  font-size: 0.85rem;
+}
+
+.gemini-ai-page .gemini-ai-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.gemini-ai-page .gemini-ai-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border, #333);
+  border-radius: 8px;
+}
+
+.gemini-ai-page .gemini-ai-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.gemini-ai-page .gemini-ai-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 2rem;
+}

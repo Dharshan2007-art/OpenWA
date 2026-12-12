@@ -9,6 +9,15 @@ import { ConfigService } from '@nestjs/config';
 import { StorageService } from './storage.service';
 import * as transfer from './storage-transfer';
 
+/** Directory link that still reports as a symbolic link on Windows without elevation. */
+function linkDirectory(target: string, linkPath: string): void {
+  if (process.platform === 'win32') {
+    fs.symlinkSync(target, linkPath, 'junction');
+    return;
+  }
+  fs.symlinkSync(target, linkPath);
+}
+
 /** Build an in-memory gzipped tar archive from the given entries. */
 function makeTarGz(entries: { name: string; data: string }[]): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -521,7 +530,7 @@ describe('StorageService local store holding a symbolic link', () => {
     fs.writeFileSync(path.join(baseDir, 'bigdisk', 'archived.bin'), 'archived');
     fs.mkdirSync(localPath, { recursive: true });
     fs.writeFileSync(path.join(localPath, 'real.bin'), 'real');
-    fs.symlinkSync(path.join(baseDir, 'bigdisk'), path.join(localPath, 'chat-media'));
+    linkDirectory(path.join(baseDir, 'bigdisk'), path.join(localPath, 'chat-media'));
   });
 
   afterEach(() => {

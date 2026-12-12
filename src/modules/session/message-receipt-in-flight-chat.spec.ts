@@ -85,6 +85,7 @@ describe('a receipt naming a chat for an own message still in flight', () => {
       undefined,
       undefined,
       undefined,
+      undefined, // geminiAiInbound
       lidStore,
     );
   });

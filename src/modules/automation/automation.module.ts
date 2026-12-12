@@ -4,6 +4,7 @@ import { AutomationRule } from './entities/automation-rule.entity';
 import { Session } from '../session/entities/session.entity';
 import { AutomationRulesService } from './automation-rules.service';
 import { AutomationRuleController } from './automation-rule.controller';
+import { InboundReplyCoordinator } from './inbound-reply-coordinator.service';
 
 /**
  * Deliberately imports no feature module: SessionModule imports this one (the projector fires rule
@@ -15,7 +16,7 @@ import { AutomationRuleController } from './automation-rule.controller';
 @Module({
   imports: [TypeOrmModule.forFeature([AutomationRule, Session], 'data')],
   controllers: [AutomationRuleController],
-  providers: [AutomationRulesService],
-  exports: [AutomationRulesService],
+  providers: [AutomationRulesService, InboundReplyCoordinator],
+  exports: [AutomationRulesService, InboundReplyCoordinator],
 })
 export class AutomationModule {}

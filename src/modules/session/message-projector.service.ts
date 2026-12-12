@@ -30,6 +30,7 @@ import { resolveFeatureFlags } from '../../config/feature-flags';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { AutomationRulesService } from '../automation/automation-rules.service';
+import { GeminiAiInboundService } from '../gemini-ai/gemini-ai-inbound.service';
 import { buildIncomingStatus } from '../status-store/incoming-status';
 import type { StatusUpdate } from '../status-store/entities/status-update.entity';
 import {
@@ -401,6 +402,9 @@ export class MessageProjector {
     // Optional for the same reason. Absent simply means no autoreply rules are evaluated.
     @Optional()
     private readonly automationRules?: AutomationRulesService,
+    // When present, coordinates automation_rules + Gemini (replaces a bare rules-only call).
+    @Optional()
+    private readonly geminiAiInbound?: GeminiAiInboundService,
     @Optional() private readonly lidMappingStore?: LidMappingStoreService,
     @Optional() private readonly ownership?: SessionOwnershipService,
   ) {
@@ -1756,9 +1760,12 @@ export class MessageProjector {
     } else {
       void this.webhookService.dispatch(id, 'message.received', announced);
     }
-    // Autoreply rules ride the same at-most-once dispatch (the insert oracle above dedupes engine
-    // re-fires) and stay fail-open like the webhook: a broken rule must never break the receive path.
-    void this.automationRules?.evaluateInbound(id, announced).catch(() => undefined);
+    // Autoreply (rules + optional Gemini) rides the same at-most-once dispatch and stays fail-open.
+    if (this.geminiAiInbound) {
+      void this.geminiAiInbound.handleSessionInbound(id, announced).catch(() => undefined);
+    } else {
+      void this.automationRules?.evaluateInbound(id, announced).catch(() => undefined);
+    }
     // Emit real-time event to WebSocket clients
     this.eventsGateway.emitMessage(id, announced);
   }

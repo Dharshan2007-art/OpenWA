@@ -39,6 +39,7 @@ const NumberChecker = lazy(() => import('./pages/NumberChecker').then(m => ({ de
 const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ default: m.Infrastructure })));
 const Plugins = lazy(() => import('./pages/Plugins'));
 const WhatsAppCloud = lazy(() => import('./pages/WhatsAppCloud').then(m => ({ default: m.WhatsAppCloud })));
+const GeminiAi = lazy(() => import('./pages/GeminiAi').then(m => ({ default: m.GeminiAi })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -231,6 +232,7 @@ function AppContent() {
                 {role === 'admin' && !scoped && <Route path="infrastructure" element={<Infrastructure />} />}
                 {role === 'admin' && !scoped && <Route path="plugins" element={<Plugins />} />}
                 {role === 'admin' && !scoped && <Route path="whatsapp-cloud" element={<WhatsAppCloud />} />}
+                {role === 'admin' && !scoped && <Route path="gemini-ai" element={<GeminiAi />} />}
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
             </Routes>

@@ -4,42 +4,42 @@
   box-sizing: border-box;
 }
 
-.cloud-api-grid {
+.cloud-api-page .cloud-api-grid {
   display: grid;
   gap: 1.25rem;
   grid-template-columns: 1fr;
   max-width: 920px;
 }
 
-.cloud-api-panel {
+.cloud-api-page .cloud-api-panel {
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 1.25rem 1.5rem;
   background: var(--bg-secondary);
 }
 
-.cloud-api-panel h2 {
+.cloud-api-page .cloud-api-panel h2 {
   margin: 0 0 0.5rem;
   font-size: 1.05rem;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.cloud-api-panel p,
-.cloud-api-panel li {
+.cloud-api-page .cloud-api-panel p,
+.cloud-api-page .cloud-api-panel li {
   color: var(--text-secondary);
   font-size: 0.9rem;
   line-height: 1.5;
 }
 
-.cloud-api-status-row {
+.cloud-api-page .cloud-api-status-row {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem 1.25rem;
   margin: 0.75rem 0;
 }
 
-.cloud-api-pill {
+.cloud-api-page .cloud-api-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -48,26 +48,26 @@
   color: var(--text-primary);
 }
 
-.cloud-api-pill .dot {
+.cloud-api-page .cloud-api-pill .dot {
   width: 0.55rem;
   height: 0.55rem;
   border-radius: 50%;
   background: var(--text-muted);
 }
 
-.cloud-api-pill.ok .dot {
+.cloud-api-page .cloud-api-pill.ok .dot {
   background: var(--success, #22a06b);
 }
 
-.cloud-api-pill.warn .dot {
+.cloud-api-page .cloud-api-pill.warn .dot {
   background: var(--warning, #d4a017);
 }
 
-.cloud-api-pill.off .dot {
+.cloud-api-page .cloud-api-pill.off .dot {
   background: var(--text-muted);
 }
 
-.cloud-api-kv {
+.cloud-api-page .cloud-api-kv {
   display: grid;
   grid-template-columns: minmax(140px, 200px) 1fr;
   gap: 0.4rem 1rem;
@@ -75,12 +75,12 @@
   font-size: 0.875rem;
 }
 
-.cloud-api-kv dt {
+.cloud-api-page .cloud-api-kv dt {
   color: var(--text-muted);
   font-weight: 500;
 }
 
-.cloud-api-kv dd {
+.cloud-api-page .cloud-api-kv dd {
   margin: 0;
   color: var(--text-primary);
   word-break: break-all;
@@ -88,21 +88,21 @@
   font-size: 0.8125rem;
 }
 
-.cloud-api-actions {
+.cloud-api-page .cloud-api-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
   margin-top: 1rem;
 }
 
-.cloud-api-callback {
+.cloud-api-page .cloud-api-callback {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   margin-top: 0.5rem;
 }
 
-.cloud-api-callback code {
+.cloud-api-page .cloud-api-callback code {
   flex: 1;
   padding: 0.5rem 0.75rem;
   background: var(--bg-primary);
@@ -112,7 +112,7 @@
   overflow-x: auto;
 }
 
-.cloud-api-note {
+.cloud-api-page .cloud-api-note {
   margin-top: 0.75rem;
   padding: 0.75rem 1rem;
   border-left: 3px solid var(--warning, #d4a017);
@@ -121,18 +121,18 @@
   color: var(--text-secondary);
 }
 
-.cloud-api-steps {
+.cloud-api-page .cloud-api-steps {
   margin: 0.5rem 0 0;
   padding-left: 1.25rem;
 }
 
-.cloud-api-error {
+.cloud-api-page .cloud-api-error {
   margin-top: 0.75rem;
   color: var(--error-text, #c9372c);
   font-size: 0.875rem;
 }
 
-.cloud-api-loading {
+.cloud-api-page .cloud-api-loading {
   display: flex;
   align-items: center;
   gap: 0.75rem;

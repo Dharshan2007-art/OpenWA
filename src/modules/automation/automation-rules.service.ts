@@ -16,6 +16,8 @@ import {
   CreateAutomationRuleDto,
   UpdateAutomationRuleDto,
 } from './dto/automation-rule.dto';
+import { InboundReplyCoordinator } from './inbound-reply-coordinator.service';
+import { sessionConnectionKey } from '../gemini-ai/gemini-ai.env';
 
 /**
  * The cooldown map is swept of entries older than the longest allowed cooldown once it reaches this
@@ -106,6 +108,9 @@ export class AutomationRulesService {
     private readonly configService?: ConfigService,
     @Optional()
     private readonly engines?: EngineRegistry,
+    /** Optional so unit specs that omit it keep working; Nest injects the singleton in app boot. */
+    @Optional()
+    private readonly replyCoordinator?: InboundReplyCoordinator,
   ) {
     if (typeof this.engines?.onRetire === 'function') {
       this.engines.onRetire(id => {
@@ -345,6 +350,14 @@ export class AutomationRulesService {
       });
       if (!rule) return;
       if (this.inCooldown(sessionId, rule, chatId)) return;
+      const waMessageId = typeof message.id === 'string' ? message.id : null;
+      if (
+        waMessageId &&
+        this.replyCoordinator &&
+        !this.replyCoordinator.tryClaim(sessionConnectionKey(sessionId), waMessageId, 'rules')
+      ) {
+        return;
+      }
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
       // even while the first send is still in flight.
       this.enterCooldown(sessionId, rule, chatId);

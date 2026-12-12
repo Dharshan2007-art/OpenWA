@@ -745,6 +745,8 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     // Official Meta WhatsApp Cloud API opt-in. `=== 'true'`: a typo leaves Cloud API off (safe default)
     // while Baileys / whatsapp-web.js continue to work.
     'WHATSAPP_CLOUD_API_ENABLED',
+    // Gemini AI Automation master switch. `=== 'true'`; a typo leaves AI off (safe default).
+    'GEMINI_AI_ENABLED',
     // `=== 'true'`; already refused outright in production, but a typo in development silently
     // withholds the dev key the operator asked for.
     'ALLOW_DEV_API_KEY',

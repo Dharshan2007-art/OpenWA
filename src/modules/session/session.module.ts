@@ -19,17 +19,20 @@ import { WebhookModule } from '../webhook/webhook.module';
 import { StatusStoreModule } from '../status-store/status-store.module';
 import { ChatMediaModule } from '../chat-media/chat-media.module';
 import { AutomationModule } from '../automation/automation.module';
+import { GeminiAiModule } from '../gemini-ai/gemini-ai.module';
 import { PLUGIN_SESSION_PORT } from '../../core/plugins/plugin-host-ports';
 
 @Module({
   // WebhookModule/StatusStoreModule/ChatMediaModule/AutomationModule do not import SessionModule
   // back, so the dependency is one-directional — no forwardRef() needed.
+  // GeminiAiModule is forward-safe: it does not import SessionModule.
   imports: [
     TypeOrmModule.forFeature([Session, Message], 'data'),
     WebhookModule,
     StatusStoreModule,
     ChatMediaModule,
     AutomationModule,
+    GeminiAiModule,
   ],
   controllers: [SessionController],
   providers: [
