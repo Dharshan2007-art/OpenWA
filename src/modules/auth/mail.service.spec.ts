@@ -35,6 +35,14 @@ describe('MailService (Resend)', () => {
     expect(mail.isConfigured()).toBe(true);
   });
 
+  it('treats whitespace-only Resend env values as missing', () => {
+    process.env.RESEND_API_KEY = '   ';
+    process.env.RESEND_FROM_EMAIL = '\t';
+    const mail = new MailService();
+    expect(mail.isConfigured()).toBe(false);
+    expect(mail.missingConfigKeys()).toEqual(['RESEND_API_KEY', 'RESEND_FROM_EMAIL']);
+  });
+
   it('does not pretend to send when Resend is not configured', async () => {
     const mail = new MailService();
     const fetchSpy = jest.fn();

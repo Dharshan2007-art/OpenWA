@@ -6,6 +6,7 @@ import { CustomSelect } from '../components/CustomSelect';
 import { languageOptions, resolveSupportedLanguage, type SupportedLanguage } from '../i18n';
 import { authApi } from '../services/api';
 import { normalizeDashboardLoginEmail } from '../utils/dashboardLoginEmail';
+import { resolvePasswordResetRequestError } from './forgotPasswordErrors';
 import './Login.css';
 
 export function ForgotPassword() {
@@ -35,16 +36,14 @@ export function ForgotPassword() {
     try {
       const response = await authApi.requestPasswordReset(normalizedEmail);
       const data: { message?: unknown } = await response.json().catch(() => ({}));
-      if (response.status === 503) {
-        setError(
-          typeof data.message === 'string'
-            ? data.message
-            : 'Password reset is temporarily unavailable. Contact your administrator.',
-        );
-        return;
-      }
       if (!response.ok) {
-        setError(t('login.connectionError'));
+        setError(
+          resolvePasswordResetRequestError({
+            status: response.status,
+            message: data.message,
+            connectionErrorFallback: t('login.connectionError'),
+          }),
+        );
         return;
       }
       setSuccess(
@@ -53,7 +52,13 @@ export function ForgotPassword() {
           : 'If an account exists for this email address, a password reset link will be sent.',
       );
     } catch {
-      setError(t('login.connectionError'));
+      setError(
+        resolvePasswordResetRequestError({
+          status: 0,
+          networkFailure: true,
+          connectionErrorFallback: t('login.connectionError'),
+        }),
+      );
     } finally {
       setIsLoading(false);
     }

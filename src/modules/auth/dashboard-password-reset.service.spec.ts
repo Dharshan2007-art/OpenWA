@@ -201,6 +201,15 @@ describe('DashboardPasswordResetService', () => {
     expect(service.isMailConfigured()).toBe(false);
   });
 
+  it('keeps the generic response when Resend delivery fails', async () => {
+    mailService.sendMail.mockResolvedValue({ sent: false, reason: 'resend_send_failed' });
+    const result = await service.requestReset(email);
+    expect(result).toEqual({
+      message: 'If an account exists for this email address, a password reset link will be sent.',
+    });
+    expect(mailService.sendMail).toHaveBeenCalled();
+  });
+
   it('uses the env hash when no credential override exists for the configured email', async () => {
     expect(await service.getEffectivePasswordHash()).toBe(envHash);
   });
