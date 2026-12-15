@@ -48,11 +48,11 @@ export class DashboardPasswordResetService {
     return this.mailService.missingConfigKeys();
   }
 
-  /** Operator-only: log missing SMTP key *names* (never values). */
+  /** Operator-only: log missing Resend key *names* (never values). */
   logMailUnavailable(): void {
     const missing = this.missingMailConfigKeys();
     this.logger.warn(
-      `Password reset unavailable (smtp_not_configured; missing=${missing.join(',') || 'unknown'})`,
+      `Password reset unavailable (resend_not_configured; missing=${missing.join(',') || 'unknown'})`,
     );
   }
 
@@ -92,8 +92,9 @@ export class DashboardPasswordResetService {
   }
 
   /**
-   * Always returns the same public message. Only sends mail when SMTP is configured and the email
-   * matches the authorized dashboard account.
+   * Always returns the same public message. Sends via shared MailService (Resend) only when
+   * configured and the email matches the authorized dashboard account.
+   * Never claims delivery on failure — callers must inspect MailService / logs, not the public body.
    */
   async requestReset(submittedEmail: unknown): Promise<{ message: string }> {
     const configuredEmail = this.getConfiguredEmail();
@@ -158,9 +159,15 @@ export class DashboardPasswordResetService {
     });
 
     if (!send.sent) {
-      this.logger.warn('Password reset email was not delivered', { reason: send.reason });
+      this.logger.warn('Password reset email was not delivered', {
+        reason: send.reason,
+        provider: 'resend',
+      });
+      // Public body stays generic (anti-enumeration). Delivery was not confirmed.
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
     }
 
+    this.logger.log('Password reset email accepted by Resend');
     return { message: PASSWORD_RESET_GENERIC_MESSAGE };
   }
 

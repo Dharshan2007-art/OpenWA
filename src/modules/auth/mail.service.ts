@@ -8,26 +8,26 @@ export type SendMailInput = {
   html: string;
 };
 
-export type MailSendResult = { sent: true } | { sent: false; reason: 'smtp_not_configured' | 'smtp_send_failed' };
+export type MailSendResult =
+  | { sent: true; id?: string }
+  | { sent: false; reason: 'resend_not_configured' | 'resend_send_failed' };
+
+const RESEND_API_URL = 'https://api.resend.com/emails';
 
 /**
- * Optional SMTP mailer for dashboard password resets.
- * Never logs SMTP credentials, message bodies with tokens, or recipient beyond safe counts.
+ * Outbound mail via Resend HTTP API (password resets, etc.).
+ * Never logs API keys, message bodies with tokens, or full recipients beyond safe counts.
+ * Never reports sent:true unless Resend accepts the message (2xx + id).
  */
 @Injectable()
 export class MailService {
   private readonly logger = createLogger('MailService');
 
-  /** SMTP env keys that must be present (and non-empty after trim) for outbound mail. */
+  /** Env keys that must be present (and non-empty after trim) for outbound mail. */
   missingConfigKeys(): string[] {
     const missing: string[] = [];
-    if (!process.env.SMTP_HOST?.trim()) missing.push('SMTP_HOST');
-    if (!process.env.SMTP_FROM_EMAIL?.trim()) missing.push('SMTP_FROM_EMAIL');
-    // Password is required only when a username is set (auth-capable SMTP).
-    if (process.env.SMTP_USER?.trim()) {
-      const pass = process.env.SMTP_PASSWORD;
-      if (pass == null || pass === '') missing.push('SMTP_PASSWORD');
-    }
+    if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
+    if (!process.env.RESEND_FROM_EMAIL?.trim()) missing.push('RESEND_FROM_EMAIL');
     return missing;
   }
 
@@ -37,44 +37,53 @@ export class MailService {
 
   async sendMail(input: SendMailInput): Promise<MailSendResult> {
     if (!this.isConfigured()) {
-      this.logger.warn('SMTP send skipped (smtp_not_configured)');
-      return { sent: false, reason: 'smtp_not_configured' };
+      this.logger.warn('Resend send skipped (resend_not_configured)');
+      return { sent: false, reason: 'resend_not_configured' };
     }
 
-    const host = process.env.SMTP_HOST!.trim();
-    const port = Number.parseInt(process.env.SMTP_PORT || '587', 10);
-    const secure =
-      process.env.SMTP_SECURE === 'true' || process.env.SMTP_SECURE === '1' || port === 465;
-    const user = process.env.SMTP_USER?.trim() || undefined;
-    const pass = process.env.SMTP_PASSWORD ?? undefined;
-    const fromEmail = process.env.SMTP_FROM_EMAIL!.trim();
-    const fromName = process.env.SMTP_FROM_NAME?.trim() || 'AJ ACADEMY';
+    const apiKey = process.env.RESEND_API_KEY!.trim();
+    const fromEmail = process.env.RESEND_FROM_EMAIL!.trim();
+    const fromName = process.env.RESEND_FROM_NAME?.trim() || 'AJ ACADEMY';
+    const from = `"${fromName.replace(/"/g, '')}" <${fromEmail}>`;
 
     try {
-      // Dynamic import keeps nodemailer optional for environments that never send mail.
-      const nodemailer = await import('nodemailer');
-      const transporter = nodemailer.createTransport({
-        host,
-        port: Number.isFinite(port) ? port : 587,
-        secure,
-        auth: user ? { user, pass: pass ?? '' } : undefined,
+      const res = await fetch(RESEND_API_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from,
+          to: [input.to],
+          subject: input.subject,
+          text: input.text,
+          html: input.html,
+        }),
       });
 
-      await transporter.sendMail({
-        from: `"${fromName.replace(/"/g, '')}" <${fromEmail}>`,
-        to: input.to,
-        subject: input.subject,
-        text: input.text,
-        html: input.html,
-      });
+      let body: { id?: string; message?: string; name?: string } | null = null;
+      try {
+        body = (await res.json()) as { id?: string; message?: string; name?: string };
+      } catch {
+        body = null;
+      }
 
-      this.logger.log('SMTP message accepted by transport');
-      return { sent: true };
+      if (!res.ok || !body?.id) {
+        this.logger.warn('Resend send failed', {
+          status: res.status,
+          error: body?.message || body?.name || 'unknown',
+        });
+        return { sent: false, reason: 'resend_send_failed' };
+      }
+
+      this.logger.log('Resend message accepted');
+      return { sent: true, id: body.id };
     } catch (err) {
-      this.logger.warn('SMTP send failed', {
+      this.logger.warn('Resend send failed', {
         error: err instanceof Error ? err.message : 'unknown',
       });
-      return { sent: false, reason: 'smtp_send_failed' };
+      return { sent: false, reason: 'resend_send_failed' };
     }
   }
 }

@@ -196,7 +196,7 @@ describe('DashboardPasswordResetService', () => {
     expect(result).toEqual({ ok: false, reason: 'password_mismatch_confirm' });
   });
 
-  it('reports SMTP not configured via isMailConfigured', () => {
+  it('reports Resend not configured via isMailConfigured', () => {
     mailService.isConfigured.mockReturnValue(false);
     expect(service.isMailConfigured()).toBe(false);
   });
