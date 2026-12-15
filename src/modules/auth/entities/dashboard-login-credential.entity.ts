@@ -1,4 +1,13 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import {
+  BeforeInsert,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 
 /**
  * Durable dashboard operator password override (scrypt salt:hash).
@@ -8,8 +17,14 @@ import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateCol
 @Entity('dashboard_login_credentials')
 @Index('UQ_dashboard_login_credentials_email', ['emailNormalized'], { unique: true })
 export class DashboardLoginCredential {
-  @PrimaryGeneratedColumn('uuid')
+  /** App-generated: PG migrations use varchar PK without DB uuid default (TypeORM 1.x). */
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 320 })
   emailNormalized!: string;

@@ -1,4 +1,12 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, Index } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import {
+  BeforeInsert,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryColumn,
+} from 'typeorm';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
 import { dateColumnType } from '../../../common/utils/column-types';
 
@@ -11,8 +19,14 @@ import { dateColumnType } from '../../../common/utils/column-types';
 @Index('IDX_dashboard_password_reset_tokens_email', ['emailNormalized'])
 @Index('IDX_dashboard_password_reset_tokens_expiresAt', ['expiresAt'])
 export class DashboardPasswordResetToken {
-  @PrimaryGeneratedColumn('uuid')
+  /** App-generated: PG migrations use varchar PK without DB uuid default (TypeORM 1.x). */
+  @PrimaryColumn('varchar', { length: 36 })
   id!: string;
+
+  @BeforeInsert()
+  assignId(): void {
+    if (!this.id) this.id = randomUUID();
+  }
 
   @Column({ type: 'varchar', length: 64 })
   tokenHash!: string;
