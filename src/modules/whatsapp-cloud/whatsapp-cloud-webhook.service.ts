@@ -66,20 +66,20 @@ export class WhatsAppCloudWebhookService {
     private readonly geminiCloudInbound?: GeminiCloudInboundService,
   ) {}
 
-  verifySubscription(query: Record<string, string>): WebhookHandleResult {
+  async verifySubscription(query: Record<string, string>): Promise<WebhookHandleResult> {
     const config = this.configResolver();
-    if (!config.enabled) {
+    if (!config.enabled || !config.verifyToken) {
       return { status: 503, body: 'WhatsApp Cloud API disabled' };
     }
     const result = verifyMetaSubscribeChallenge({
       mode: query['hub.mode'],
       verifyToken: query['hub.verify_token'],
       challenge: query['hub.challenge'],
-      expectedVerifyToken: config.verifyToken ?? '',
+      expectedVerifyToken: config.verifyToken,
     });
     if (!result.ok) {
       this.logger.warn('Meta webhook verification rejected', { reason: result.reason });
-      return { status: result.status, body: result.reason };
+      return { status: result.status, body: 'Verification failed' };
     }
     return { status: 200, body: result.challenge };
   }

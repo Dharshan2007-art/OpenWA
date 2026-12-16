@@ -26,9 +26,9 @@ function makeService() {
 }
 
 describe('WhatsAppCloudWebhookService', () => {
-  it('verifies a valid Meta GET challenge', () => {
+  it('verifies a valid Meta GET challenge', async () => {
     const { service } = makeService();
-    const result = service.verifySubscription({
+    const result = await service.verifySubscription({
       'hub.mode': 'subscribe',
       'hub.verify_token': 'verify-token',
       'hub.challenge': 'challenge-99',
@@ -36,14 +36,38 @@ describe('WhatsAppCloudWebhookService', () => {
     expect(result).toEqual({ status: 200, body: 'challenge-99' });
   });
 
-  it('rejects an invalid verify token on GET', () => {
+  it('rejects an invalid verify token on GET', async () => {
     const { service } = makeService();
-    const result = service.verifySubscription({
+    const result = await service.verifySubscription({
       'hub.mode': 'subscribe',
       'hub.verify_token': 'nope',
       'hub.challenge': 'x',
     });
     expect(result.status).toBe(403);
+    expect(result.body).toBe('Verification failed');
+    expect(result.body).not.toContain('nope');
+    expect(result.body).not.toContain('verify-token');
+  });
+
+  it('rejects a GET challenge when hub parameters are missing', async () => {
+    const { service } = makeService();
+    const result = await service.verifySubscription({
+      'hub.mode': '',
+      'hub.verify_token': '',
+      'hub.challenge': '',
+    });
+    expect(result.status).toBe(403);
+    expect(result.body).toBe('Verification failed');
+  });
+
+  it('returns the raw challenge and nothing else on success', async () => {
+    const { service } = makeService();
+    const result = await service.verifySubscription({
+      'hub.mode': 'subscribe',
+      'hub.verify_token': 'verify-token',
+      'hub.challenge': 'challenge with spaces',
+    });
+    expect(result).toEqual({ status: 200, body: 'challenge with spaces' });
   });
 
   it('rejects an invalid POST signature', async () => {
@@ -151,7 +175,7 @@ describe('WhatsAppCloudWebhookService', () => {
     expect(audit.logInfo).not.toHaveBeenCalled();
   });
 
-  it('returns 503 when Cloud API is disabled', () => {
+  it('returns 503 when Cloud API is disabled', async () => {
     const { service } = makeService();
     service.configResolver = () => ({
       enabled: false,
@@ -163,6 +187,14 @@ describe('WhatsAppCloudWebhookService', () => {
       verifyToken: undefined,
       webhookPath: '/whatsapp-cloud/webhook',
     });
-    expect(service.verifySubscription({ 'hub.mode': 'subscribe' }).status).toBe(503);
+    const result = await service.verifySubscription({
+      'hub.mode': 'subscribe',
+      'hub.verify_token': 'verify-token',
+      'hub.challenge': 'should-not-echo',
+    });
+    expect(result.status).toBe(503);
+    expect(result.body).toBe('WhatsApp Cloud API disabled');
+    expect(result.body).not.toContain('verify-token');
+    expect(result.body).not.toContain('should-not-echo');
   });
 });

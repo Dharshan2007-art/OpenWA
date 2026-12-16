@@ -1,5 +1,9 @@
 import { createHmac } from 'node:crypto';
-import { verifyMetaHubSignature, verifyMetaSubscribeChallenge } from './whatsapp-cloud-signature';
+import {
+  metaHubParamsFromUrl,
+  verifyMetaHubSignature,
+  verifyMetaSubscribeChallenge,
+} from './whatsapp-cloud-signature';
 
 describe('verifyMetaHubSignature', () => {
   const secret = 'test-app-secret';
@@ -77,6 +81,28 @@ describe('verifyMetaSubscribeChallenge', () => {
       expectedVerifyToken: expected,
     });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.status).toBe(400);
+    if (!result.ok) expect(result.status).toBe(403);
+  });
+});
+
+describe('metaHubParamsFromUrl', () => {
+  it('reads dotted hub.mode, hub.verify_token, and hub.challenge keys', () => {
+    expect(
+      metaHubParamsFromUrl(
+        '/api/whatsapp-cloud/webhook?hub.mode=subscribe&hub.verify_token=verify-token&hub.challenge=1158201444',
+      ),
+    ).toEqual({
+      'hub.mode': 'subscribe',
+      'hub.verify_token': 'verify-token',
+      'hub.challenge': '1158201444',
+    });
+  });
+
+  it('returns empty strings when the query parameters are missing', () => {
+    expect(metaHubParamsFromUrl('/api/whatsapp-cloud/webhook')).toEqual({
+      'hub.mode': '',
+      'hub.verify_token': '',
+      'hub.challenge': '',
+    });
   });
 });

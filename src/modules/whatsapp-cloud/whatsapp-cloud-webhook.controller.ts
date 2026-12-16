@@ -1,8 +1,9 @@
-import { Controller, Get, Post, Query, Req, Res } from '@nestjs/common';
+import { Controller, Get, Post, Req, Res } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Public } from '../auth/decorators/auth.decorators';
+import { metaHubParamsFromUrl } from './whatsapp-cloud-signature';
 import { WhatsAppCloudWebhookService } from './whatsapp-cloud-webhook.service';
 
 /**
@@ -26,20 +27,11 @@ export class WhatsAppCloudWebhookController {
   @ApiResponse({ status: 200, description: 'Plain-text hub.challenge echo on success' })
   @ApiResponse({ status: 403, description: 'Invalid verify token or hub.mode' })
   @ApiResponse({ status: 503, description: 'Cloud API disabled or not configured' })
-  verify(
-    @Query('hub.mode') mode: string | undefined,
-    @Query('hub.verify_token') verifyToken: string | undefined,
-    @Query('hub.challenge') challenge: string | undefined,
-    @Res() res: Response,
-  ): void {
-    const result = this.webhooks.verifySubscription({
-      'hub.mode': typeof mode === 'string' ? mode : Array.isArray(mode) ? String(mode[0] ?? '') : '',
-      'hub.verify_token':
-        typeof verifyToken === 'string' ? verifyToken : Array.isArray(verifyToken) ? String(verifyToken[0] ?? '') : '',
-      'hub.challenge':
-        typeof challenge === 'string' ? challenge : Array.isArray(challenge) ? String(challenge[0] ?? '') : '',
-    });
-    res.type('text/plain').status(result.status).send(result.body ?? '');
+  async verify(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const result = await this.webhooks.verifySubscription(metaHubParamsFromUrl(req.originalUrl || req.url));
+    res.status(result.status);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(result.body ?? '');
   }
 
   @Post()

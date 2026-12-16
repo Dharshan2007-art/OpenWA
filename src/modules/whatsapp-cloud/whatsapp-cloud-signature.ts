@@ -53,7 +53,26 @@ export function verifyMetaSubscribeChallenge(input: {
     return { ok: false, reason: 'verify token mismatch', status: 403 };
   }
   if (input.challenge === undefined || input.challenge === '') {
-    return { ok: false, reason: 'missing hub.challenge', status: 400 };
+    return { ok: false, reason: 'missing hub.challenge', status: 403 };
   }
   return { ok: true, challenge: input.challenge };
+}
+
+/**
+ * Read Meta's dotted hub.* query keys from the raw URL.
+ * Express can nest `hub.mode` into `{ hub: { mode } }`, which makes `@Query('hub.mode')` undefined.
+ * URLSearchParams keeps the literal keys Meta sends.
+ */
+export function metaHubParamsFromUrl(url: string): {
+  'hub.mode': string;
+  'hub.verify_token': string;
+  'hub.challenge': string;
+} {
+  const query = url.includes('?') ? url.slice(url.indexOf('?') + 1).split('#')[0] : '';
+  const params = new URLSearchParams(query);
+  return {
+    'hub.mode': params.get('hub.mode') ?? '',
+    'hub.verify_token': params.get('hub.verify_token') ?? '',
+    'hub.challenge': params.get('hub.challenge') ?? '',
+  };
 }
